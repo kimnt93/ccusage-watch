@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { lockedAgent, withSkips, SKIP_PATH } from '../lib/ccusage.js';
+import { lockedAgent, warnings, withSkips, SKIP_PATH } from '../lib/ccusage.js';
 import { extract } from '../lib/extract.js';
 import { pickWorktree, remoteCommand } from '../lib/remote.js';
 import { normalize } from '../lib/report.js';
@@ -101,7 +101,7 @@ test('extract reads the payload between markers despite welcome text, the echo a
     'Welcome to fish', `me@box ~> ${remoteCommand()}`, 'CW_BEGIN',
     `  ${body.slice(0, 10)}  `, body.slice(10), 'CW_EXIT_0', 'CW_END', 'me@box ~> ',
   ]);
-  assert.deepEqual(extract(lines), { daily: [] });
+  assert.deepEqual(extract(lines), { raw: { daily: [] }, stderr: '' });
   assert.equal(extract(lines.slice(0, 4)), null, 'no end marker yet');
 });
 
@@ -123,7 +123,7 @@ test('the remote command works in a real shell, with and without ccusage', (t) =
     env: { PATH: `${path}:/usr/bin:/bin` }, encoding: 'utf8',
   }).split('\n');
   assert.throws(() => extract(run(remoteCommand(), dir)), (e) => lockedAgent(e.detail) === 'Antigravity');
-  assert.deepEqual(extract(run(remoteCommand(['ANTIGRAVITY_DATA_DIR']), dir)), JSON.parse(data));
+  assert.deepEqual(extract(run(remoteCommand(['ANTIGRAVITY_DATA_DIR']), dir)).raw, JSON.parse(data));
   assert.throws(() => extract(run(remoteCommand(), join(dir, 'none'))), (e) => e.code === 'missing');
   assert.throws(() => remoteCommand(['PATH']), /unknown skip/);
 });
@@ -133,7 +133,7 @@ test('a lock is retried once, then that agent is skipped and named', async () =>
   const result = await withSkips(async (skips) => {
     seen.push(skips);
     if (!skips.includes('ANTIGRAVITY_DATA_DIR')) throw Object.assign(new Error('x'), { detail: LOCKED });
-    return { daily: [] };
+    return { raw: { daily: [] }, stderr: '' };
   }, { sleep: async () => {} });
   assert.deepEqual(seen, [[], [], ['ANTIGRAVITY_DATA_DIR']]);
   assert.deepEqual(result.skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
@@ -142,7 +142,7 @@ test('a lock is retried once, then that agent is skipped and named', async () =>
   const brief = await withSkips(async () => {
     calls += 1;
     if (calls === 1) throw Object.assign(new Error('x'), { detail: LOCKED });
-    return 1;
+    return { raw: 1, stderr: '' };
   }, { sleep: async () => {} });
   assert.deepEqual(brief, { raw: 1, skipped: [] }, 'a brief lock costs one retry and skips nothing');
 
@@ -150,6 +150,18 @@ test('a lock is retried once, then that agent is skipped and named', async () =>
     throw Object.assign(new Error('x'), { detail: 'Failed to inspect Mystery database: database is locked' });
   }, { sleep: async () => {} }), /Mystery: database locked/);
   await assert.rejects(withSkips(async () => { throw new Error('other'); }, { sleep: async () => {} }), /other/);
+});
+
+test('files newer ccusage skipped with a warning are counted and named', async () => {
+  const warn = (name, why) => `WARN  Skipping unreadable Antigravity database '/home/demo/${name}.db': Failed to inspect Antigravity database: ${why}`;
+  const stderr = [warn('a', 'database is locked (code 5)'), warn('b', 'database is locked (code 5)'), warn('c', 'file is not a database')].join('\n');
+  assert.deepEqual(warnings(stderr), [
+    { agent: 'Antigravity', reason: '2 databases locked' },
+    { agent: 'Antigravity', reason: '1 database unreadable' },
+  ]);
+  assert.deepEqual(warnings(''), []);
+  const result = await withSkips(async () => ({ raw: 1, stderr }), { sleep: async () => {} });
+  assert.equal(result.skipped.length, 2);
 });
 
 test('failure messages are plain and name the host; never a zero', () => {

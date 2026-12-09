@@ -167,6 +167,14 @@ test('a locked agent database is skipped and named, never shown as zero', async 
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [false, false, true]);
 });
 
+test('a database newer ccusage skipped with a warning is shown, and the run is not repeated', async (t) => {
+  const { handlers, calls, done } = await worker(t, { FAKE_CCUSAGE: 'warn' });
+  handlers.refresh({ host: 'local' });
+  const status = await done();
+  assert.deepEqual(hostOf(status, 'local').skipped, [{ agent: 'Antigravity', reason: '1 database locked' }]);
+  assert.equal(calls().filter((c) => c.tool === 'ccusage').length, 1);
+});
+
 test('results are dropped from the worker after they could be taken, and on close', async (t) => {
   const { module, handlers, done } = await worker(t);
   handlers.refresh({ host: 'local' });
