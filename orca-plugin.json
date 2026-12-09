@@ -1,0 +1,63 @@
+{
+  "manifestVersion": 2,
+  "id": "ccusage-watch",
+  "publisher": "kimnt93",
+  "name": "ccusage-watch",
+  "version": "1.0.0",
+  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh, with your user account's access; keeps results in memory and makes no network requests.",
+  "author": { "name": "kimnt93", "url": "https://github.com/kimnt93" },
+  "repository": "https://github.com/kimnt93/ccusage-watch",
+  "homepage": "https://github.com/kimnt93/ccusage-watch",
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "engines": { "orca": ">=1.4.248" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "worker.js",
+  "contributes": {
+    "panels": [
+      {
+        "id": "usage",
+        "title": "ccusage-watch",
+        "icon": "bar-chart-3",
+        "entry": "plugin/panel.html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "board",
+        "title": "ccusage-watch",
+        "extensions": [".ccusagewatch"],
+        "entry": "plugin/board.html"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "board",
+        "title": "ccusage-watch board",
+        "extension": ".ccusagewatch"
+      }
+    ]
+  },
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "ccusage-watch showing token and cost totals, a bar chart per week and a table of weeks with their models. Demo data."
+  },
+  "screenshots": [
+    {
+      "path": "images/overview.png",
+      "alt": "All hosts: totals, the agents included, a per-host table, token and cost charts per day and a table of days. Demo data.",
+      "caption": "Every host at once, by day (demo data)"
+    },
+    {
+      "path": "images/sessions.png",
+      "alt": "The sessions view: one row per session with project folder, models, tokens, cost and last activity, sorted by cost. Demo data.",
+      "caption": "Sessions, sortable by any column (demo data)"
+    },
+    {
+      "path": "images/light.png",
+      "alt": "The monthly view in Orca's light theme, with one host that could not be reached and one skipped agent. Demo data.",
+      "caption": "Monthly totals, light theme, with a host message (demo data)"
+    }
+  ]
+}
