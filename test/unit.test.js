@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { lockedAgent, warnings, withSkips, SKIP_PATH } from '../lib/ccusage.js';
+import { lockedAgent, missingPrices, warnings, withSkips, SKIP_PATH } from '../lib/ccusage.js';
 import { extract } from '../lib/extract.js';
 import { pickWorktree, remoteCommand } from '../lib/remote.js';
 import { normalize } from '../lib/report.js';
@@ -144,7 +144,7 @@ test('a lock is retried once, then that agent is skipped and named', async () =>
     if (calls === 1) throw Object.assign(new Error('x'), { detail: LOCKED });
     return { raw: 1, stderr: '' };
   }, { sleep: async () => {} });
-  assert.deepEqual(brief, { raw: 1, skipped: [] }, 'a brief lock costs one retry and skips nothing');
+  assert.deepEqual(brief, { raw: 1, skipped: [], unpriced: [] }, 'a brief lock costs one retry and skips nothing');
 
   await assert.rejects(withSkips(async () => {
     throw Object.assign(new Error('x'), { detail: 'Failed to inspect Mystery database: database is locked' });
@@ -162,6 +162,15 @@ test('files newer ccusage skipped with a warning are counted and named', async (
   assert.deepEqual(warnings(''), []);
   const result = await withSkips(async () => ({ raw: 1, stderr }), { sleep: async () => {} });
   assert.equal(result.skipped.length, 2);
+});
+
+test('models with no price are named from the JSON and from stderr warnings', async () => {
+  const stderr = 'WARN Missing pricing for demo-free-1; cost excludes this model\nWARN Missing pricing for <i>demo</i>; cost excludes this model\nWARN Missing pricing for demo-free-1; cost excludes this model';
+  assert.deepEqual(missingPrices(stderr), ['demo-free-1', '<i>demo</i>']);
+  assert.deepEqual(missingPrices(''), []);
+  const result = await withSkips(async () => ({ raw: 1, stderr }), { sleep: async () => {} });
+  assert.deepEqual(result.unpriced, ['demo-free-1', '<i>demo</i>']);
+  assert.deepEqual(normalize(ccusageOutput()).unpriced, ['model-free']);
 });
 
 test('failure messages are plain and name the host; never a zero', () => {

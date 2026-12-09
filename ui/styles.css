@@ -79,6 +79,8 @@ p { margin: 0; }
 .btn:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
 .btn.primary { color: var(--primary-fg); background: var(--primary); }
 .btn.primary:hover:not(:disabled) { color: var(--primary-fg); background: var(--primary); opacity: .9; }
+.btn.failed { color: var(--destructive); background: transparent; border-color: var(--destructive); }
+.error { color: var(--destructive); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.more { align-self: center; margin-top: 8px; }
 .ico { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -129,6 +131,7 @@ select option { background: var(--card); color: var(--card-fg); }
 .kinds dt { color: var(--muted-fg); }
 .kinds dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
+.note { font-size: 12px; overflow-wrap: anywhere; }
 .agents { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
 .badge {
   display: inline-block; padding: 0 6px; line-height: 18px;

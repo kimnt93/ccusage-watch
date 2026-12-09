@@ -2,7 +2,7 @@
 // this page's memory only.
 import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
 import {
-  folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
+  fillDays, folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
   sumRows, topModel,
 } from './group.js';
 
@@ -28,6 +28,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     running: false,
     lastLoaded: null,
     warning: '',
+    failed: false,
   };
   let timer = null;
 
@@ -65,7 +66,11 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       }
       if (host.state === 'error') state.reports.delete(host.id);
     }
-    if (!status.running) state.lastLoaded = status.finishedAt;
+    if (!status.running) {
+      state.lastLoaded = status.finishedAt;
+      const hosts = status.hosts ?? [];
+      state.failed = Boolean(status.warning) || (hosts.length > 0 && hosts.every((x) => x.state === 'error'));
+    }
   }
 
   async function poll() {
@@ -74,6 +79,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       await absorb(await ask('status', {}));
     } catch {
       state.running = false;
+      state.failed = true;
       state.warning = 'the plugin worker did not answer';
     }
     render();
@@ -83,11 +89,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   async function refresh() {
     if (state.running) return;
     state.running = true;
+    state.failed = false;
     render();
     try {
       await absorb(await ask('refresh', { host: state.host }));
     } catch {
       state.running = false;
+      state.failed = true;
       state.warning = 'the plugin worker did not answer';
     }
     render();
@@ -104,15 +112,18 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   // ---- pieces ----
 
   function header() {
+    const failed = state.failed && !state.running;
     const button = h('button', {
-      type: 'button', class: 'btn primary', onClick: refresh, disabled: state.running,
+      type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
       'aria-busy': state.running ? 'true' : null,
-    }, icon(ICON_REFRESH, state.running ? 'ico spin' : 'ico'), h('span', { text: state.running ? 'Refreshing' : 'Refresh' }));
+    }, icon(ICON_REFRESH, state.running ? 'ico spin' : 'ico'),
+    h('span', { text: state.running ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
     const loaded = state.running ? 'refreshing…'
-      : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
+      : failed ? 'refresh failed, see below'
+        : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
     return h('header', { class: 'top' },
       h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
-        h('span', { class: 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
+        h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
       button);
   }
 
@@ -170,11 +181,25 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('dl', { class: 'kinds' }, ...kinds.flatMap(([k, v]) => [
           h('dt', { text: k }), h('dd', { text: compact(v), title: full(v) })]))),
       stat('Cost (est.)', money(sum.cost), `$${sum.cost.toFixed(4)}, ccusage's estimate`,
-        h('div', { class: 'hint', text: 'ccusage estimate, not a bill' }),
-        data.unpriced.length ? h('div', { class: 'hint', text: `Not priced: ${data.unpriced.join(', ')}` }) : null),
+        h('div', { class: 'hint', text: 'ccusage estimate, not a bill' })),
       stat('Sessions', full(sessions.length), state.range === 'all' ? 'every session ccusage found' : 'sessions active in this range'),
       stat('Top model', model ?? '—', 'most tokens in this range'));
   }
+
+  // Models ccusage has no price for: counted in tokens, left out of cost. A note, not an error.
+  function priceNote(data) {
+    const n = data.unpriced.length;
+    if (!n) return null;
+    return h('p', { class: 'note muted', text: `No price for ${n} model${n === 1 ? '' : 's'} (${data.unpriced.join(', ')}); their tokens are counted, their cost is not.` });
+  }
+
+  const modelText = (names, unpriced) => names
+    .map((name) => (unpriced.has(name) ? `${name} (no price)` : name)).join(', ') || '—';
+
+  const modelCosts = (models, unpriced) => Object.entries(models)
+    .sort((a, b) => b[1][0] - a[1][0])
+    .map(([name, [tokens, cost]]) => `${name}: ${compact(tokens)} tokens, ${unpriced.has(name) ? 'no price' : money(cost)}`)
+    .join('\n');
 
   function agentsLine(days, data) {
     const agents = [...new Set(days.flatMap((d) => d.agents))].sort();
@@ -223,23 +248,24 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       h('div', { class: 'axis' }, h('span', { text: series[0]?.label ?? '' }), h('span', { text: series.at(-1)?.label ?? '' })));
   }
 
-  function periods(days) {
+  function periods(days, unpriced) {
     const groups = groupDays(days, state.view);
     if (!groups.length) return h('p', { class: 'empty', text: 'No usage in this range.' });
+    const chartGroups = state.view === 'daily' ? fillDays(groups) : groups;
     const shown = groups.slice(0, state.limit);
     const rows = shown.map((g) => {
       const names = modelsByUse(g.models);
       return h('tr', {},
         h('td', { class: 'nowrap', text: g.label }),
-        h('td', {}, h('div', { class: 'models', text: names.join(', ') || '—' }),
+        h('td', { title: modelCosts(g.models, unpriced) }, h('div', { class: 'models', text: modelText(names, unpriced) }),
           h('div', { class: 'muted small', text: g.agents.join(', ') })),
         h('td', { class: 'num', text: compact(g.total), title: `${full(g.total)} tokens · input ${full(g.input)} · output ${full(g.output)} · cache write ${full(g.cacheWrite)} · cache read ${full(g.cacheRead)}` }),
         h('td', { class: 'num', text: money(g.cost), title: `$${g.cost.toFixed(4)}` }));
     });
     return h('div', { class: 'stack' },
       h('section', { class: 'card charts' },
-        bars(groups, 'total', compact, 'Tokens'),
-        bars(groups, 'cost', money, 'Cost (est.)')),
+        bars(chartGroups, 'total', compact, 'Tokens'),
+        bars(chartGroups, 'cost', money, 'Cost (est.)')),
       h('section', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', { text: 'Period' }), h('th', { text: 'Models and agents' }), h('th', { class: 'num', text: 'Tokens' }), h('th', { class: 'num', text: 'Cost' }))),
         h('tbody', {}, ...rows))),
@@ -251,7 +277,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return h('button', { type: 'button', class: 'btn more', text: `Show more (${full(total - state.limit)} left)`, onClick: () => { state.limit += PAGE; render(); } });
   }
 
-  function sessionsView(sessions) {
+  function sessionsView(sessions, unpriced) {
     if (!sessions.length) return h('p', { class: 'empty', text: 'No sessions in this range.' });
     const sorted = sortSessions(sessions, state.sort.key, state.sort.desc);
     const all = state.host === 'all' && state.reports.size > 1;
@@ -268,7 +294,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     const rows = sorted.slice(0, state.limit).map((row) => h('tr', {},
       h('td', { class: 'project', title: row.project, text: folderName(row.project) || '—' }),
       all ? h('td', { class: 'nowrap', text: row.host }) : null,
-      h('td', {}, h('div', { class: 'models', text: row.models.join(', ') || '—' }),
+      h('td', {}, h('div', { class: 'models', text: modelText(row.models, unpriced) }),
         h('div', { class: 'muted small', text: row.agents.join(', ') })),
       h('td', { class: 'num', text: compact(row.total), title: `${full(row.total)} tokens · input ${full(row.input)} · output ${full(row.output)} · cache write ${full(row.cacheWrite)} · cache read ${full(row.cacheRead)}` }),
       h('td', { class: 'num', text: money(row.cost) }),
@@ -278,6 +304,16 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   }
 
   function empty() {
+    if (state.running) {
+      return h('section', { class: 'card empty-state' },
+        h('p', { text: 'Running ccusage…' }),
+        h('p', { class: 'muted', text: 'A long history can take a few minutes. Each host appears as soon as it answers.' }));
+    }
+    if (state.lastLoaded) {
+      return h('section', { class: 'card empty-state' },
+        h('p', { text: 'No usage loaded for this choice.' }),
+        h('p', { class: 'muted', text: 'The message above says why. Pick another host or press Refresh to try again.' }));
+    }
     return h('section', { class: 'card empty-state' },
       h('p', { text: 'Press Refresh to run ccusage on the chosen host.' }),
       h('p', { class: 'muted', text: 'Nothing runs until you do. Results stay in this panel only and are gone when it closes.' }));
@@ -292,8 +328,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     } else {
       const days = inRange(data.days, state.range, today);
       const sessions = sessionsInRange(data.sessions, state.range, today);
-      body.push(totals(days, sessions, data), agentsLine(days, data), perHost(today));
-      body.push(state.view === 'sessions' ? sessionsView(sessions) : periods(days));
+      const unpriced = new Set(data.unpriced);
+      body.push(totals(days, sessions, data), agentsLine(days, data), priceNote(data), perHost(today));
+      body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, unpriced));
     }
     root.replaceChildren(header(), controls(), hostList() ?? '', ...body.filter(Boolean),
       h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }));

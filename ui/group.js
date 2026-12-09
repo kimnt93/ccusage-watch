@@ -69,6 +69,18 @@ export function groupDays(days, view) {
     .sort((a, b) => b.key.localeCompare(a.key));
 }
 
+// Daily groups with the days that had no usage added as zeros, so a chart's spacing is time.
+export function fillDays(groups) {
+  if (groups.length < 2) return groups;
+  const by = new Map(groups.map((g) => [g.key, g]));
+  const out = [];
+  for (let ms = toDay(groups[0].key); ms >= toDay(groups.at(-1).key); ms -= 86_400_000) {
+    const key = fromDay(ms);
+    out.push(by.get(key) ?? { key, label: periodLabel(key, 'daily'), ...zero(), models: {}, agents: [] });
+  }
+  return out;
+}
+
 export function sumRows(rows) {
   return rows.reduce((sum, row) => addInto(sum, row), zero());
 }
