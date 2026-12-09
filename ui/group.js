@@ -22,7 +22,7 @@ export function weekOf(date) {
 
 export const monthOf = (date) => date.slice(0, 7);
 
-export function periodOf(date, view) {
+function periodOf(date, view) {
   if (view === 'weekly') return weekOf(date);
   if (view === 'monthly') return monthOf(date);
   return date;
@@ -38,7 +38,7 @@ export function periodLabel(key, view) {
 }
 
 // The first day a range keeps, or null for all time. today is YYYY-MM-DD.
-export function rangeStart(range, today) {
+function rangeStart(range, today) {
   const days = { '7d': 7, '30d': 30, '90d': 90, '365d': 365 }[range];
   return days ? fromDay(toDay(today) - (days - 1) * 86_400_000) : null;
 }
@@ -70,7 +70,7 @@ export function groupDays(days, view) {
 }
 
 // Daily groups with the days that had no usage added as zeros, so a chart's spacing is time.
-export function fillDays(groups) {
+function fillDays(groups) {
   if (groups.length < 2) return groups;
   const by = new Map(groups.map((g) => [g.key, g]));
   const out = [];
@@ -159,3 +159,24 @@ export function sortSessions(sessions, key, descending) {
 
 // The last folder of a project path, for a narrow column; the full path goes in the title.
 export const folderName = (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
+
+// One row per period with each host's share, for stacked charts. entries: [{ host, report }];
+// hosts keep their order, so a host keeps its colour.
+export function stackByHost(entries, view, range, today) {
+  const periods = new Map();
+  entries.forEach(({ host, report }, index) => {
+    for (const group of groupDays(inRange(report.days, range, today), view)) {
+      let row = periods.get(group.key);
+      if (!row) {
+        row = { key: group.key, label: group.label, total: 0, cost: 0, parts: [] };
+        periods.set(group.key, row);
+      }
+      row.parts.push({ host, index, total: group.total, cost: group.cost });
+      row.total += group.total;
+      row.cost += group.cost;
+    }
+  });
+  const rows = [...periods.values()].sort((a, b) => b.key.localeCompare(a.key));
+  if (view !== 'daily' || rows.length < 2) return rows;
+  return fillDays(rows).map((row) => ({ parts: [], ...row }));
+}

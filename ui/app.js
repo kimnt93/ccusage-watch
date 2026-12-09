@@ -1,9 +1,9 @@
-// The dashboard. It asks the worker for nothing until Refresh is pressed, and keeps what it gets in
-// this page's memory only.
+// The dashboard. It runs nothing on a host until Refresh, Update or Set up is pressed, and keeps
+// usage in this page's memory only. Opening Config reads the plugin's own stored settings.
 import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
 import {
-  fillDays, folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
-  sumRows, topModel,
+  folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
+  stackByHost, sumRows, topModel,
 } from './group.js';
 
 const VIEWS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['sessions', 'Sessions']];
@@ -11,8 +11,10 @@ const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90
   ['365d', 'Last 12 months'], ['all', 'All time']];
 const CHART_MAX = 31;
 const PAGE = 100;
+const SERIES = 5;
 
 const ICON_REFRESH = 'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5';
+const ICON_SETTINGS = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z';
 
 export function createApp({ ask, root = document.getElementById('app'), now = () => Date.now() }) {
   const state = {
@@ -29,11 +31,19 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     lastLoaded: null,
     warning: '',
     failed: false,
+    config: null,
+    configOpen: false,
+    configNote: '',
+    confirm: null,
+    write: null,
   };
   let timer = null;
 
   const icon = (path, cls) => s('svg', { viewBox: '0 0 24 24', class: cls, 'aria-hidden': 'true' },
     s('path', { d: path }));
+  // A host keeps its colour: its place among the hosts loaded so far.
+  const hostIndex = (name) => [...state.reports.values()].findIndex((r) => r.name === name);
+  const tone = (name) => `s${Math.max(0, hostIndex(name)) % SERIES}`;
 
   async function takeReport(job, host) {
     let text = '';
@@ -50,8 +60,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (!status?.job) return;
     state.job = status.job;
     state.running = status.running;
-    state.warning = status.warning ?? '';
     if (status.known?.length) state.known = status.known;
+    if (status.kind && status.kind !== 'load') {
+      state.write = { kind: status.kind, ...(status.hosts?.[0] ?? {}), running: status.running };
+      return;
+    }
+    state.warning = status.warning ?? '';
     for (const host of status.hosts ?? []) {
       const seen = state.hosts.get(host.id);
       const fresh = !seen || seen.job !== status.job || seen.state !== host.state;
@@ -86,13 +100,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running) timer = setTimeout(poll, 1_000);
   }
 
-  async function refresh() {
-    if (state.running) return;
-    state.running = true;
-    state.failed = false;
-    render();
+  async function begin(request) {
     try {
-      await absorb(await ask('refresh', { host: state.host }));
+      const answer = await request();
+      if (answer?.refused === 'busy') state.configNote = 'Another load, update or set up is running; try again when it ends.';
+      else if (answer?.refused) state.configNote = 'That action was not confirmed; nothing ran.';
+      if (answer?.refused) state.running = Boolean(answer.running);
+      await absorb(answer);
     } catch {
       state.running = false;
       state.failed = true;
@@ -102,23 +116,83 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running && !timer) timer = setTimeout(poll, 1_000);
   }
 
+  function refresh() {
+    if (state.running) return;
+    state.running = true;
+    state.failed = false;
+    state.write = null;
+    render();
+    begin(() => ask('refresh', { host: state.host }));
+  }
+
+  async function openConfig() {
+    state.configOpen = !state.configOpen;
+    state.configNote = '';
+    if (state.configOpen && state.host !== 'all') {
+      try {
+        state.config = await ask('config.get', { host: state.host });
+      } catch {
+        state.configNote = 'The stored Config could not be read.';
+      }
+    }
+    render();
+  }
+
+  async function saveConfig(form) {
+    const data = new FormData(form);
+    const env = {};
+    for (const name of state.config.envNames) env[name] = String(data.get(`env:${name}`) ?? '');
+    const config = {
+      ccusage: String(data.get('ccusage') ?? ''),
+      folder: String(data.get('folder') ?? ''),
+      tz: String(data.get('tz') ?? ''),
+      env,
+      skip: state.config.agents.filter((agent) => !data.get(`agent:${agent}`)),
+    };
+    const answer = await ask('config.save', { host: state.host, config });
+    if (answer?.ok) {
+      state.config = { ...state.config, config: answer.config };
+      state.configNote = 'Saved. It is used from the next Refresh, Update or Set up.';
+    } else {
+      state.configNote = answer?.error ?? 'Not saved.';
+    }
+    render();
+  }
+
+  async function askToRun(kind) {
+    if (state.running) return;
+    const answer = await ask('preview', { kind, host: state.host });
+    if (answer?.ok) state.confirm = answer;
+    else state.configNote = answer?.error ?? 'Not available.';
+    render();
+  }
+
+  function confirmRun() {
+    const { token } = state.confirm;
+    state.confirm = null;
+    state.running = true;
+    state.write = null;
+    render();
+    begin(() => ask('run', { token }));
+  }
+
   function chosen() {
     const ids = state.host === 'all' ? [...state.reports.keys()] : [state.host];
-    const entries = ids.filter((id) => state.reports.has(id))
+    return ids.filter((id) => state.reports.has(id))
       .map((id) => ({ host: state.reports.get(id).name, report: state.reports.get(id).report }));
-    return entries.length ? mergeReports(entries) : null;
   }
 
   // ---- pieces ----
 
   function header() {
     const failed = state.failed && !state.running;
+    const writing = state.running && state.write !== null;
     const button = h('button', {
       type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
       'aria-busy': state.running ? 'true' : null,
-    }, icon(ICON_REFRESH, state.running ? 'ico spin' : 'ico'),
-    h('span', { text: state.running ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
-    const loaded = state.running ? 'refreshing…'
+    }, icon(ICON_REFRESH, state.running && !writing ? 'ico spin' : 'ico'),
+    h('span', { text: state.running && !writing ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
+    const loaded = state.running ? (writing ? 'a host is being changed…' : 'refreshing…')
       : failed ? 'refresh failed, see below'
         : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
     return h('header', { class: 'top' },
@@ -138,12 +212,30 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.host !== 'all' && !state.known.some((x) => x.id === state.host)) state.host = 'all';
     const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...VIEWS.map(([id, text]) => h('button', {
       type: 'button', role: 'tab', 'aria-selected': state.view === id ? 'true' : 'false',
-      text, onClick: () => { state.view = id; state.limit = PAGE; render(); },
+      text,
+      onClick: () => {
+        // Sessions opens on every session of every host: the lifetime view.
+        if (id === 'sessions' && state.view !== 'sessions') {
+          state.host = 'all';
+          state.range = 'all';
+        }
+        state.view = id;
+        state.limit = PAGE;
+        render();
+      },
     })));
     return h('div', { class: 'controls' },
-      select('Host', state.host, hostOptions, (v) => { state.host = v; render(); }),
+      select('Host', state.host, hostOptions, (v) => {
+        state.host = v;
+        state.config = null;
+        state.configOpen = false;
+        render();
+      }),
       select('Range', state.range, RANGES, (v) => { state.range = v; state.limit = PAGE; render(); }),
-      tabs);
+      tabs,
+      h('button', {
+        type: 'button', class: 'btn', onClick: openConfig, 'aria-expanded': state.configOpen ? 'true' : 'false',
+      }, icon(ICON_SETTINGS, 'ico'), h('span', { text: 'Config' })));
   }
 
   function hostList() {
@@ -158,7 +250,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
           : host.state === 'error' ? host.message
             : 'refreshing…';
         return h('li', { class: 'host', 'data-state': host.state },
-          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('span', { class: state.reports.has(host.id) ? `dot ${tone(host.name)}` : 'dot', 'aria-hidden': 'true' }),
           h('span', { class: 'name', text: host.name }),
           h('span', { class: 'muted', text }),
           ...(host.skipped ?? []).map((skip) => h('span', {
@@ -167,12 +259,70 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       }));
   }
 
+  function field(label, input, hint) {
+    return h('label', { class: 'cfield' }, h('span', { class: 'label', text: label }), input,
+      hint ? h('span', { class: 'hint', text: hint }) : null);
+  }
+
+  function configArea() {
+    if (!state.configOpen) return null;
+    if (state.host === 'all') {
+      return h('section', { class: 'card config' }, h('h2', { text: 'Config' }),
+        h('p', { class: 'muted', text: 'Pick one host above to see and change its Config.' }));
+    }
+    const info = state.config;
+    if (!info) return h('section', { class: 'card config' }, h('p', { class: 'muted', text: state.configNote || 'Reading Config…' }));
+    const { config, detected } = info;
+    const name = state.known.find((x) => x.id === state.host)?.name ?? state.host;
+    const form = h('form', { class: 'cgrid' },
+      field('ccusage command or path', h('input', { name: 'ccusage', value: config.ccusage, placeholder: detected.ccusage || 'ccusage', spellcheck: 'false' }), 'Empty: the ccusage found on the host\'s PATH.'),
+      field('Project folder for the terminal', h('input', { name: 'folder', value: config.folder, list: 'cw-folders', placeholder: 'any workspace on this host', spellcheck: 'false' }),
+        detected.folders.length ? `${detected.folders.length} workspace folders seen at the last Refresh.` : 'Refresh once to list this host\'s workspace folders.'),
+      field('TZ', h('input', { name: 'tz', value: config.tz, placeholder: detected.tz || 'host default', spellcheck: 'false' }), 'Time zone for grouping days.'),
+      h('datalist', { id: 'cw-folders' }, ...detected.folders.map((f) => h('option', { value: f }))),
+      h('fieldset', { class: 'envs' }, h('legend', { text: 'Agent data paths (empty: ccusage default)' }),
+        ...info.envNames.map((env) => field(env, h('input', { name: `env:${env}`, value: config.env[env] ?? '', placeholder: 'default', spellcheck: 'false' })))),
+      h('fieldset', { class: 'agents-pick' }, h('legend', { text: 'Agents to include' }),
+        ...info.agents.map((agent) => h('label', { class: 'check' },
+          h('input', { type: 'checkbox', name: `agent:${agent}`, checked: !config.skip.includes(agent) }),
+          h('span', { text: agent })))),
+      h('div', { class: 'row' },
+        h('button', { type: 'submit', class: 'btn primary', text: 'Save' }),
+        h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host. Not secret; never sent anywhere.' })));
+    form.addEventListener('submit', (e) => { e.preventDefault(); saveConfig(form); });
+    const write = state.write;
+    const writeText = write && (write.running
+      ? `${write.kind === 'update' ? 'Updating ccusage on' : 'Setting up the wrapper on'} ${write.name ?? name}…`
+      : write.message);
+    return h('section', { class: 'card config' },
+      h('div', { class: 'row spread' }, h('h2', { text: `Config for ${name}` }),
+        h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update'), text: `Update ccusage to ${info.version}` }),
+          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('setup'), text: 'Set up wrapper' }))),
+      state.configNote ? h('p', { class: 'note', text: state.configNote }) : null,
+      writeText ? h('p', { class: write.state === 'error' ? 'note error' : 'note', text: writeText }) : null,
+      form);
+  }
+
+  function dialog() {
+    if (!state.confirm) return null;
+    const { title, detail, command } = state.confirm;
+    return h('div', { class: 'scrim' },
+      h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('h2', { class: 'dtitle', text: title }),
+        h('p', { class: 'muted', text: detail }),
+        h('pre', { class: 'code', text: command }),
+        h('div', { class: 'row end' },
+          h('button', { type: 'button', class: 'btn', text: 'Cancel', onClick: () => { state.confirm = null; render(); } }),
+          h('button', { type: 'button', class: 'btn primary', text: 'Confirm', onClick: confirmRun }))));
+  }
+
   function stat(label, value, title, ...extra) {
     return h('div', { class: 'card stat' }, h('div', { class: 'label', text: label }),
       h('div', { class: 'value', text: value, title }), ...extra);
   }
 
-  function totals(days, sessions, data) {
+  function totals(days, sessions) {
     const sum = sumRows(days);
     const kinds = [['Input', sum.input], ['Output', sum.output], ['Cache write', sum.cacheWrite], ['Cache read', sum.cacheRead]];
     const model = topModel(days);
@@ -213,47 +363,78 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
 
   function perHost(today) {
     if (state.host !== 'all' || state.reports.size < 1) return null;
-    const rows = [...state.reports.entries()].map(([id, { name, report, at }]) => {
+    const rows = [...state.reports.values()].map(({ name, report, at }) => {
       const days = inRange(report.days, state.range, today);
       const sum = sumRows(days);
       return h('tr', {},
-        h('td', { text: name }),
+        h('td', {}, h('span', { class: `swatch ${tone(name)}` }), h('span', { text: name })),
         h('td', { class: 'num', text: compact(sum.total), title: full(sum.total) }),
         h('td', { class: 'num', text: money(sum.cost) }),
         h('td', { class: 'num', text: full(sessionsInRange(report.sessions, state.range, today).length) }),
-        h('td', { class: 'muted nowrap wide', text: clock(at), 'data-host': id }));
+        h('td', { class: 'muted nowrap', text: clock(at) }));
     });
     return h('section', { class: 'card' }, h('h2', { text: 'Per host' }),
-      h('div', { class: 'scroll' }, h('table', {},
-        h('thead', {}, h('tr', {}, ...['Host', 'Tokens', 'Cost', 'Sessions', 'Refreshed'].map((t, i) => h('th', { class: ['', 'num', 'num', 'num', 'wide'][i] || null, text: t })))),
-        h('tbody', {}, ...rows))));
+      h('table', {},
+        h('thead', {}, h('tr', {}, ...['Host', 'Tokens', 'Cost', 'Sessions', 'Refreshed'].map((t, i) => h('th', { class: i && i < 4 ? 'num' : null, text: t })))),
+        h('tbody', {}, ...rows)));
   }
 
-  function bars(groups, key, format, label) {
-    const series = groups.slice(0, CHART_MAX).reverse();
-    const max = Math.max(...series.map((g) => g[key]), 0);
+  function tooltipFor(row) {
+    return [
+      h('div', { class: 'tt-title', text: row.label }),
+      h('table', { class: 'tt' },
+        h('tbody', {},
+          ...row.parts.map((part) => h('tr', {},
+            h('td', {}, h('span', { class: `swatch ${tone(part.host)}` }), h('span', { text: part.host })),
+            h('td', { class: 'num', text: compact(part.total), title: full(part.total) }),
+            h('td', { class: 'num', text: money(part.cost) }))),
+          h('tr', { class: 'tt-total' }, h('td', { text: 'Total' }),
+            h('td', { class: 'num', text: compact(row.total) }), h('td', { class: 'num', text: money(row.cost) })))),
+    ];
+  }
+
+  function bars(rows, key, format, label) {
+    const series = rows.slice(0, CHART_MAX).reverse();
+    const max = Math.max(...series.map((r) => r[key]), 0);
     const width = 600;
-    const height = 72;
-    const gap = series.length > 20 ? 1 : 2;
+    const height = 120;
+    const gap = series.length > 20 ? 2 : 4;
     const bw = series.length ? width / series.length : width;
-    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'bars', role: 'img', 'aria-label': label },
-      ...series.map((g, i) => {
-        const bh = max > 0 ? Math.max(g[key] > 0 ? 1 : 0, (g[key] / max) * (height - 2)) : 0;
-        return s('rect', { x: i * bw + gap / 2, y: height - bh, width: Math.max(1, bw - gap), height: bh, rx: 1.5 },
-          s('title', { text: `${g.label}: ${format(g[key])}` }));
-      }));
+    const tip = h('div', { class: 'tooltip', hidden: true, role: 'tooltip' });
+    const columns = series.map((row, i) => {
+      let y = height;
+      const segments = row.parts.filter((p) => p[key] > 0).map((part) => {
+        const bh = max > 0 ? (part[key] / max) * (height - 2) : 0;
+        y -= bh;
+        return s('rect', { x: i * bw + gap / 2, y, width: Math.max(1, bw - gap), height: Math.max(bh, 0.5), class: tone(part.host) });
+      });
+      const column = s('g', { class: 'col', 'data-period': row.key }, ...segments,
+        s('rect', { x: i * bw, y: 0, width: bw, height, class: 'hit' }));
+      column.addEventListener('mouseenter', () => {
+        tip.replaceChildren(...tooltipFor(row));
+        tip.hidden = false;
+        tip.style.left = `${Math.min(Math.max(((i + 0.5) / series.length) * 100, 15), 85)}%`;
+      });
+      column.addEventListener('mouseleave', () => { tip.hidden = true; });
+      return column;
+    });
+    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'bars', role: 'img', 'aria-label': label }, ...columns);
     return h('div', { class: 'chart' },
       h('div', { class: 'chart-head' }, h('span', { class: 'label', text: label }), h('span', { class: 'muted', text: `max ${format(max)}` })),
-      svg,
+      h('div', { class: 'plot' }, svg, tip),
       h('div', { class: 'axis' }, h('span', { text: series[0]?.label ?? '' }), h('span', { text: series.at(-1)?.label ?? '' })));
   }
 
-  function periods(days, unpriced) {
+  function legend(entries) {
+    return h('div', { class: 'legend' }, ...entries.map(({ host }) => h('span', { class: 'item' },
+      h('span', { class: `swatch ${tone(host)}` }), h('span', { text: host }))));
+  }
+
+  function periods(days, entries, unpriced, today) {
     const groups = groupDays(days, state.view);
     if (!groups.length) return h('p', { class: 'empty', text: 'No usage in this range.' });
-    const chartGroups = state.view === 'daily' ? fillDays(groups) : groups;
-    const shown = groups.slice(0, state.limit);
-    const rows = shown.map((g) => {
+    const stacked = stackByHost(entries, state.view, state.range, today);
+    const rows = groups.slice(0, state.limit).map((g) => {
       const names = modelsByUse(g.models);
       return h('tr', {},
         h('td', { class: 'nowrap', text: g.label }),
@@ -263,12 +444,14 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('td', { class: 'num', text: money(g.cost), title: `$${g.cost.toFixed(4)}` }));
     });
     return h('div', { class: 'stack' },
-      h('section', { class: 'card charts' },
-        bars(chartGroups, 'total', compact, 'Tokens'),
-        bars(chartGroups, 'cost', money, 'Cost (est.)')),
-      h('section', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {},
+      h('section', { class: 'card' },
+        legend(entries),
+        h('div', { class: 'charts' },
+          bars(stacked, 'total', compact, 'Tokens'),
+          bars(stacked, 'cost', money, 'Cost (est.)'))),
+      h('section', { class: 'card' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', { text: 'Period' }), h('th', { text: 'Models and agents' }), h('th', { class: 'num', text: 'Tokens' }), h('th', { class: 'num', text: 'Cost' }))),
-        h('tbody', {}, ...rows))),
+        h('tbody', {}, ...rows)),
       more(groups.length)));
   }
 
@@ -293,18 +476,18 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     });
     const rows = sorted.slice(0, state.limit).map((row) => h('tr', {},
       h('td', { class: 'project', title: row.project, text: folderName(row.project) || '—' }),
-      all ? h('td', { class: 'nowrap', text: row.host }) : null,
+      all ? h('td', { class: 'nowrap' }, h('span', { class: `swatch ${tone(row.host)}` }), h('span', { text: row.host })) : null,
       h('td', {}, h('div', { class: 'models', text: modelText(row.models, unpriced) }),
         h('div', { class: 'muted small', text: row.agents.join(', ') })),
       h('td', { class: 'num', text: compact(row.total), title: `${full(row.total)} tokens · input ${full(row.input)} · output ${full(row.output)} · cache write ${full(row.cacheWrite)} · cache read ${full(row.cacheRead)}` }),
       h('td', { class: 'num', text: money(row.cost) }),
       h('td', { class: 'nowrap muted', text: row.last ? clock(Date.parse(row.last)) : '—', title: row.last })));
-    return h('section', { class: 'card' }, h('div', { class: 'scroll' }, h('table', { class: 'sessions' },
-      h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows))), more(sorted.length));
+    return h('section', { class: 'card' }, h('table', { class: 'sessions' },
+      h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows)), more(sorted.length));
   }
 
   function empty() {
-    if (state.running) {
+    if (state.running && !state.write) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Running ccusage…' }),
         h('p', { class: 'muted', text: 'A long history can take a few minutes. Each host appears as soon as it answers.' }));
@@ -321,19 +504,21 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
 
   function render() {
     const today = localDate(now());
-    const data = chosen();
+    const entries = chosen();
     const body = [];
-    if (!data) {
+    if (!entries.length) {
       body.push(empty());
     } else {
+      const data = mergeReports(entries);
       const days = inRange(data.days, state.range, today);
       const sessions = sessionsInRange(data.sessions, state.range, today);
       const unpriced = new Set(data.unpriced);
-      body.push(totals(days, sessions, data), agentsLine(days, data), priceNote(data), perHost(today));
-      body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, unpriced));
+      body.push(totals(days, sessions), agentsLine(days, data), priceNote(data), perHost(today));
+      body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, entries, unpriced, today));
     }
-    root.replaceChildren(header(), controls(), hostList() ?? '', ...body.filter(Boolean),
-      h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }));
+    root.replaceChildren(header(), controls(), configArea() ?? '', hostList() ?? '', ...body.filter(Boolean),
+      h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }),
+      dialog() ?? '');
   }
 
   render();
