@@ -1,5 +1,5 @@
-// Stands in for the orca CLI. It knows three hosts: this machine, a paired server "farm" and an SSH
-// target that is not connected. A terminal really runs the script it was given, with bash, in a fake
+// Stands in for the orca CLI. It knows this machine, a saved Orca server "farm" and an SSH target
+// that is not connected. A terminal really runs the script it was given, with bash, in a fake
 // home (FAKE_HOME) and with FAKE_HOST_PATH as its PATH, so the host scripts are tested as written.
 // FAKE_REMOTE: ok | hang (the script never answers) | noproject. Output is shown the way a shell
 // shows it: welcome text, the typed command, then the output, with long lines wrapped at 80.
@@ -22,7 +22,7 @@ function wrap(line, width = 80) {
 }
 
 function run(command) {
-  const match = command.match(/^echo ([A-Za-z0-9+/=]+) \| base64 -d \| bash$/);
+  const match = command.match(/^echo ([A-Za-z0-9+/=]+) \| base64 --decode \| bash$/);
   if (!match) return ['bash: unexpected command'];
   if (remote === 'hang') return [];
   const script = Buffer.from(match[1], 'base64').toString('utf8');
@@ -39,12 +39,25 @@ function run(command) {
 }
 
 switch (words) {
+  // Listed only to show the plugin does not read it: SSH targets are not nodes.
   case 'host list':
     reply({ hosts: [
       { kind: 'local', name: 'this machine', id: 'local' },
       { kind: 'ssh', name: 'cold-box', id: 'ssh-1-demo', connected: false },
       { kind: 'environment', name: 'farm', id: 'env-farm' },
     ] });
+    break;
+  // FAKE_ENVIRONMENTS: the saved Orca servers; FAKE_SELF: this Orca's runtime id; FAKE_MACHINE:
+  // this machine's name.
+  case 'environment list':
+    reply({ environments: process.env.FAKE_ENVIRONMENTS ? JSON.parse(process.env.FAKE_ENVIRONMENTS)
+      : [{ id: 'env-farm', name: 'farm', runtimeId: 'rt-farm' }] });
+    break;
+  case 'status':
+    reply({ runtime: { runtimeId: process.env.FAKE_SELF ?? 'rt-self' } });
+    break;
+  case 'host name':
+    reply({ machineName: process.env.FAKE_MACHINE ?? '', platform: 'linux' });
     break;
   case 'worktree ps':
     reply({ worktrees: remote === 'noproject' ? [] : [

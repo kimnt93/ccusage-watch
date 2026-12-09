@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { page } from '../scripts/build.js';
 import { fakeBin } from './fake-bin.js';
 import { ccusageOutput } from './fixtures.js';
+import { normalize } from '../lib/report.js';
 
 const PRISTINE = { ...process.env };
 
@@ -72,7 +73,7 @@ async function worker(t, env = {}, tools = ['ccusage', 'npm', 'node']) {
     throw new Error('refresh never finished');
   }
   function take(status, host) {
-    const entry = status.hosts.find((h) => h.id === host);
+    const entry = status.hosts.find((h) => h.key === host);
     let text = '';
     for (let part = 0; part < entry.parts; part += 1) {
       text += handlers.take({ job: status.job, host, part }).text;
@@ -83,13 +84,13 @@ async function worker(t, env = {}, tools = ['ccusage', 'npm', 'node']) {
 }
 
 const terminals = (calls, verb) => calls.filter((c) => c.tool === 'orca' && c.argv[0] === 'terminal' && c.argv[1] === verb);
-const hostOf = (status, id) => status.hosts.find((h) => h.id === id);
+const hostOf = (status, key) => status.hosts.find((h) => h.key === key);
 
 test('nothing runs until Refresh: loading, opening and asking status start nothing', async (t) => {
   const { handlers, calls } = await worker(t);
   await sleep(300);
   assert.deepEqual(handlers.status(), { job: null, running: false });
-  assert.equal(handlers.take({ job: 1, host: 'local' }), null);
+  assert.equal(handlers.take({ job: 1, host: 'local:local' }), null);
   await sleep(200);
   assert.deepEqual(calls(), []);
 });
@@ -98,12 +99,10 @@ test('Refresh loads every host, matches ccusage totals and closes every terminal
   const { handlers, calls, done, take } = await worker(t);
   handlers.refresh({ host: 'all' });
   const status = await done();
-  assert.deepEqual(status.hosts.map((h) => [h.name, h.state]), [
-    ['this machine', 'ok'], ['cold-box', 'error'], ['farm', 'ok'],
-  ]);
-  assert.equal(hostOf(status, 'ssh-1-demo').message, 'cold-box is not connected');
+  assert.deepEqual(status.hosts.map((h) => [h.name, h.state]), [['this machine', 'ok'], ['farm', 'ok']]);
+  assert.ok(!calls().some((c) => c.tool === 'orca' && c.argv[0] === 'host' && c.argv[1] === 'list'), 'SSH targets are never read');
   const raw = ccusageOutput();
-  for (const id of ['local', 'env-farm']) {
+  for (const id of ['local:local', 'environment:env-farm']) {
     const report = take(status, id);
     assert.equal(report.days.reduce((a, d) => a + d.total, 0), raw.totals.totalTokens);
     assert.equal(report.days.reduce((a, d) => a + d.cost, 0), raw.totals.totalCost);
@@ -127,87 +126,87 @@ test('double clicks and other panels join the running refresh instead of startin
   const { handlers, calls, done } = await worker(t);
   const first = handlers.refresh({ host: 'all' });
   const second = handlers.refresh({ host: 'all' });
-  const third = handlers.refresh({ host: 'local' });
+  const third = handlers.refresh({ host: 'local:local' });
   assert.equal(second.job, first.job);
   assert.equal(third.job, first.job);
   await done();
   assert.equal(calls().filter((c) => c.tool === 'ccusage').length, 2);
   assert.equal(calls().filter((c) => c.argv[0] === 'host').length, 1);
-  assert.equal(handlers.refresh({ host: 'local' }).job, first.job + 1, 'a new refresh once it is over');
+  assert.equal(handlers.refresh({ host: 'local:local' }).job, first.job + 1, 'a new refresh once it is over');
 });
 
 test('a hung host times out with a message and its terminal is still closed', async (t) => {
   const { handlers, calls, done } = await worker(t, { FAKE_REMOTE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '600' });
-  handlers.refresh({ host: 'env-farm' });
+  handlers.refresh({ host: 'environment:env-farm' });
   const status = await done();
   assert.equal(status.hosts.length, 1);
-  assert.equal(hostOf(status, 'env-farm').state, 'error');
-  assert.match(hostOf(status, 'env-farm').message, /^farm did not answer in time/);
+  assert.equal(hostOf(status, 'environment:env-farm').state, 'error');
+  assert.match(hostOf(status, 'environment:env-farm').message, /^farm did not answer in time/);
   assert.equal(terminals(calls(), 'create').length, 1);
   assert.equal(terminals(calls(), 'close').length, 1);
 });
 
 test('a hung local ccusage is killed at the timeout', async (t) => {
   const { handlers, done } = await worker(t, { FAKE_CCUSAGE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '600' });
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.equal(hostOf(status, 'local').message, 'this machine did not answer in time (1 s)');
+  assert.equal(hostOf(status, 'local:local').message, 'this machine did not answer in time (1 s)');
 });
 
 test('a host with no ccusage, or with no project, says so plainly', async (t) => {
   const missing = await worker(t, {}, ['npm', 'node']);
-  missing.handlers.refresh({ host: 'env-farm' });
+  missing.handlers.refresh({ host: 'environment:env-farm' });
   const one = await missing.done();
-  assert.equal(hostOf(one, 'env-farm').message, 'ccusage not installed on farm');
-  assert.equal(hostOf(one, 'env-farm').parts, 0);
+  assert.equal(hostOf(one, 'environment:env-farm').message, 'ccusage not installed on farm');
+  assert.equal(hostOf(one, 'environment:env-farm').parts, 0);
   assert.equal(terminals(missing.calls(), 'close').length, 1);
   missing.module.deactivate();
 
   const empty = await worker(t, { FAKE_REMOTE: 'noproject' });
-  empty.handlers.refresh({ host: 'env-farm' });
+  empty.handlers.refresh({ host: 'environment:env-farm' });
   const two = await empty.done();
-  assert.equal(hostOf(two, 'env-farm').message, 'no project on farm to start a terminal in');
+  assert.equal(hostOf(two, 'environment:env-farm').message, 'no project on farm to start a terminal in');
   assert.equal(terminals(empty.calls(), 'create').length, 0);
   empty.module.deactivate();
 
   const local = await worker(t, { CCUSAGE_WATCH_CCUSAGE: '/nonexistent/ccusage' });
-  local.handlers.refresh({ host: 'local' });
-  assert.equal(hostOf(await local.done(), 'local').message, 'ccusage not installed on this machine');
+  local.handlers.refresh({ host: 'local:local' });
+  assert.equal(hostOf(await local.done(), 'local:local').message, 'ccusage not installed on this machine');
 });
 
 test('a locked agent database is skipped and named, never shown as zero', async (t) => {
   const { handlers, calls, done, take } = await worker(t, { FAKE_CCUSAGE: 'locked' });
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.equal(hostOf(status, 'local').state, 'ok');
-  assert.deepEqual(hostOf(status, 'local').skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
-  assert.deepEqual(take(status, 'local').skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
+  assert.equal(hostOf(status, 'local:local').state, 'ok');
+  assert.deepEqual(hostOf(status, 'local:local').skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
+  assert.deepEqual(take(status, 'local:local').skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [false, false, true]);
 });
 
 test('a database newer ccusage skipped with a warning is shown, and the run is not repeated', async (t) => {
   const { handlers, calls, done } = await worker(t, { FAKE_CCUSAGE: 'warn' });
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.deepEqual(hostOf(status, 'local').skipped, [{ agent: 'Antigravity', reason: '1 database locked' }]);
+  assert.deepEqual(hostOf(status, 'local:local').skipped, [{ agent: 'Antigravity', reason: '1 database locked' }]);
   assert.equal(calls().filter((c) => c.tool === 'ccusage').length, 1);
 });
 
 test('results are dropped from the worker after they could be taken, and on close', async (t) => {
   const { module, handlers, done } = await worker(t);
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.ok(handlers.take({ job: status.job, host: 'local', part: 0 }));
+  assert.ok(handlers.take({ job: status.job, host: 'local:local', part: 0 }));
   module.deactivate();
-  assert.equal(handlers.take({ job: status.job, host: 'local', part: 0 }), null);
+  assert.equal(handlers.take({ job: status.job, host: 'local:local', part: 0 }), null);
 });
 
 test('every answer to a panel stays under 1 MiB', async (t) => {
   const { handlers, done } = await worker(t);
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
   assert.ok(Buffer.byteLength(JSON.stringify(status)) < 1_000_000);
-  const part = handlers.take({ job: status.job, host: 'local', part: 0 });
+  const part = handlers.take({ job: status.job, host: 'local:local', part: 0 });
   assert.ok(Buffer.byteLength(JSON.stringify(part)) < 1_000_000);
 });
 
@@ -221,21 +220,21 @@ const npmCalls = (calls) => calls.filter((c) => c.tool === 'npm');
 
 test('Update runs only with a confirmation token from the preview, once', async (t) => {
   const { handlers, calls, done } = await worker(t);
-  assert.deepEqual(await handlers.preview({ kind: 'update', host: 'env-farm' }), { ok: false, error: 'Refresh first, so the host is known.' });
+  assert.deepEqual(await handlers.preview({ kind: 'update', host: 'environment:env-farm' }), { ok: false, error: 'Refresh first, so the host is known.' });
   handlers.refresh({ host: 'all' });
   await done();
   assert.deepEqual(handlers.run({}), { refused: 'not_confirmed' });
   assert.deepEqual(handlers.run({ token: 'made-up' }), { refused: 'not_confirmed' });
   assert.deepEqual(npmCalls(calls()), [], 'nothing ran without a confirmation');
 
-  const preview = await handlers.preview({ kind: 'update', host: 'env-farm' });
+  const preview = await handlers.preview({ kind: 'update', host: 'environment:env-farm' });
   assert.equal(preview.title, 'Install ccusage 20.0.49 on farm?');
   assert.equal(preview.command, "npm install -g 'ccusage@20.0.49'");
   const before = terminals(calls(), 'create').length;
   assert.equal(handlers.run({ token: preview.token }).kind, 'update');
   const status = await done();
-  assert.equal(hostOf(status, 'env-farm').state, 'ok');
-  assert.equal(hostOf(status, 'env-farm').message, 'ccusage 20.0.49 installed on farm; ccusage --version says: ccusage 20.0.49');
+  assert.equal(hostOf(status, 'environment:env-farm').state, 'ok');
+  assert.equal(hostOf(status, 'environment:env-farm').message, 'ccusage 20.0.49 installed on farm; ccusage --version says: ccusage 20.0.49');
   assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['install', '-g', 'ccusage@20.0.49']]);
   assert.equal(terminals(calls(), 'create').length, before + 1);
   assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
@@ -245,14 +244,14 @@ test('Update runs only with a confirmation token from the preview, once', async 
 
 test('Update says plainly when npm fails', async (t) => {
   const failing = await refreshed(t, { FAKE_NPM: 'fail' });
-  failing.handlers.run({ token: (await failing.handlers.preview({ kind: 'update', host: 'env-farm' })).token });
-  assert.equal(hostOf(await failing.done(), 'env-farm').message, 'npm install failed on farm: npm error 404 Not Found - demo');
+  failing.handlers.run({ token: (await failing.handlers.preview({ kind: 'update', host: 'environment:env-farm' })).token });
+  assert.equal(hostOf(await failing.done(), 'environment:env-farm').message, 'npm install failed on farm: npm error 404 Not Found - demo');
 });
 
 test('Update says plainly when npm is missing', async (t) => {
   const bare = await refreshed(t, { FAKE_HOST_PATH: '/usr/bin:/bin' });
-  bare.handlers.run({ token: (await bare.handlers.preview({ kind: 'update', host: 'env-farm' })).token });
-  assert.equal(hostOf(await bare.done(), 'env-farm').message, 'npm not found on farm; nothing was installed');
+  bare.handlers.run({ token: (await bare.handlers.preview({ kind: 'update', host: 'environment:env-farm' })).token });
+  assert.equal(hostOf(await bare.done(), 'environment:env-farm').message, 'npm not found on farm; nothing was installed');
 });
 
 // The fake host's PATH ends in /usr/bin:/bin; a real npm or node there would hide a missing one.
@@ -262,14 +261,12 @@ test('Install is offered only where ccusage is missing and npm and node are ther
   const { handlers, done } = await worker(t, {}, ['npm', 'node']);
   handlers.refresh({ host: 'all' });
   const status = await done();
-  assert.equal(hostOf(status, 'env-farm').installable, true);
-  assert.equal(hostOf(status, 'local').installable, false, 'loaded fine');
-  assert.equal(hostOf(status, 'ssh-1-demo').message, 'cold-box is not connected');
-  assert.equal(hostOf(status, 'ssh-1-demo').installable, false, 'offline is not "not installed"');
+  assert.equal(hostOf(status, 'environment:env-farm').installable, true);
+  assert.equal(hostOf(status, 'local:local').installable, false, 'loaded fine');
 
   const empty = await worker(t, { FAKE_REMOTE: 'noproject' }, ['npm', 'node']);
-  empty.handlers.refresh({ host: 'env-farm' });
-  const none = hostOf(await empty.done(), 'env-farm');
+  empty.handlers.refresh({ host: 'environment:env-farm' });
+  const none = hostOf(await empty.done(), 'environment:env-farm');
   assert.equal(none.message, 'no project on farm to start a terminal in');
   assert.equal(none.installable, false);
 });
@@ -278,8 +275,8 @@ test('Install is not offered when the host has no npm or no node, and the row sa
   if (systemHas('npm') || systemHas('node')) return t.skip('this machine has npm or node in /usr/bin or /bin');
   for (const [tools, lacks] of [[[], 'npm and node'], [['node'], 'npm'], [['npm'], 'node']]) {
     const w = await worker(t, {}, tools);
-    w.handlers.refresh({ host: 'env-farm' });
-    const farm = hostOf(await w.done(), 'env-farm');
+    w.handlers.refresh({ host: 'environment:env-farm' });
+    const farm = hostOf(await w.done(), 'environment:env-farm');
     assert.equal(farm.message, `ccusage not installed on farm; ${lacks} not found there, so it cannot be installed from here`);
     assert.equal(farm.installable, false);
     w.module.deactivate();
@@ -289,7 +286,7 @@ test('Install is not offered when the host has no npm or no node, and the row sa
 test('Install runs the confirmed npm install once, shows the version and loads that host once', async (t) => {
   const { handlers, calls, done, take } = await refreshed(t, {}, ['npm', 'node']);
   assert.deepEqual(handlers.run({ token: 'made-up' }), { refused: 'not_confirmed' });
-  const preview = await handlers.preview({ kind: 'install', host: 'env-farm' });
+  const preview = await handlers.preview({ kind: 'install', host: 'environment:env-farm' });
   assert.equal(preview.title, 'Install ccusage 20.0.49 on farm?');
   assert.equal(preview.command, "npm install -g 'ccusage@20.0.49'");
   assert.match(preview.detail, /then loads farm's usage once/);
@@ -302,10 +299,10 @@ test('Install runs the confirmed npm install once, shows the version and loads t
   const status = await done();
   assert.equal(status.kind, 'install');
   assert.equal(status.hosts.length, 1);
-  const farm = hostOf(status, 'env-farm');
+  const farm = hostOf(status, 'environment:env-farm');
   assert.equal(farm.state, 'ok');
   assert.equal(farm.note, 'ccusage 20.0.49 installed on farm; ccusage --version says: ccusage 20.0.49');
-  assert.equal(take(status, 'env-farm').sessionCount, ccusageOutput().session.length);
+  assert.equal(take(status, 'environment:env-farm').sessionCount, ccusageOutput().session.length);
   assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['install', '-g', 'ccusage@20.0.49']]);
   assert.equal(calls().filter((c) => c.tool === 'ccusage' && c.argv[0] === 'daily').length, loadsBefore + 1, 'loaded once');
   assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
@@ -316,8 +313,8 @@ test('Install runs the confirmed npm install once, shows the version and loads t
 test('a failed Install says so and loads nothing', async (t) => {
   const { handlers, calls, done } = await refreshed(t, { FAKE_NPM: 'fail' }, ['npm', 'node']);
   const loadsBefore = calls().filter((c) => c.tool === 'ccusage').length;
-  handlers.run({ token: (await handlers.preview({ kind: 'install', host: 'env-farm' })).token });
-  const farm = hostOf(await done(), 'env-farm');
+  handlers.run({ token: (await handlers.preview({ kind: 'install', host: 'environment:env-farm' })).token });
+  const farm = hostOf(await done(), 'environment:env-farm');
   assert.equal(farm.state, 'error');
   assert.equal(farm.message, 'npm install failed on farm: npm error 404 Not Found - demo');
   assert.equal(farm.note, '');
@@ -326,8 +323,8 @@ test('a failed Install says so and loads nothing', async (t) => {
 
 test('Update and Set up are refused while a refresh runs, and a refresh while they run', async (t) => {
   const { handlers, calls, done } = await refreshed(t, {});
-  const update = await handlers.preview({ kind: 'update', host: 'env-farm' });
-  const load = handlers.refresh({ host: 'env-farm' });
+  const update = await handlers.preview({ kind: 'update', host: 'environment:env-farm' });
+  const load = handlers.refresh({ host: 'environment:env-farm' });
   assert.equal(handlers.run({ token: update.token }).refused, 'busy');
   await done();
   assert.deepEqual(npmCalls(calls()), []);
@@ -341,18 +338,18 @@ test('Update and Set up are refused while a refresh runs, and a refresh while th
 test('Config is checked before it is stored, and a skipped agent is left out of the load', async (t) => {
   const { handlers, calls, done, take, stored } = await worker(t);
   for (const config of [{ folder: '/srv/$(id)' }, { skip: ['nope'] }, { ccusage: '`id`' }]) {
-    assert.equal((await handlers['config.save']({ host: 'local', config })).ok, false, JSON.stringify(config));
+    assert.equal((await handlers['config.save']({ host: 'local:local', config })).ok, false, JSON.stringify(config));
   }
   assert.equal(stored.size, 0);
   await assert.rejects(() => handlers['config.save']({ host: '--x', config: {} }));
-  assert.equal((await handlers['config.save']({ host: 'local', config: { skip: ['antigravity'], tz: 'UTC', env: { PATH: '/tmp' } } })).ok, true);
-  assert.deepEqual(stored.get('hosts'), { local: { ccusage: '', folder: '', skip: ['antigravity'] } }, 'fields 1.0.1 no longer has are not stored');
-  const got = await handlers['config.get']({ host: 'local' });
+  assert.equal((await handlers['config.save']({ host: 'local:local', config: { skip: ['antigravity'], tz: 'UTC', env: { PATH: '/tmp' } } })).ok, true);
+  assert.deepEqual(stored.get('hosts'), { 'local:local': { ccusage: '', folder: '', skip: ['antigravity'] } }, 'fields 1.0.1 no longer has are not stored');
+  const got = await handlers['config.get']({ host: 'local:local' });
   assert.deepEqual(got.config.skip, ['antigravity']);
   assert.equal(got.version, '20.0.49');
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.deepEqual(take(status, 'local').skipped, [{ agent: 'antigravity', reason: 'left out in Config' }]);
+  assert.deepEqual(take(status, 'local:local').skipped, [{ agent: 'antigravity', reason: 'left out in Config' }]);
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [true]);
 });
 
@@ -382,7 +379,7 @@ test('settings take only known values, Offline cannot change while a job runs, a
   }
   assert.equal(stored.has('settings'), false);
   assert.deepEqual(await handlers['settings.set']({ metric: 'tokens', by: 'model' }), { ok: true, settings: { offline: false, metric: 'tokens', by: 'model' } });
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: false, refused: 'busy', settings: { offline: false, metric: 'tokens', by: 'model' } });
   assert.equal((await handlers['settings.set']({ by: 'harness' })).ok, true, 'the chart switches still work during a load');
   await done();
@@ -414,10 +411,10 @@ test('HTML inside ccusage output is shown as text, never run', async (t) => {
   const chrome = findChrome();
   if (!chrome) return t.skip('no headless Chrome');
   const { handlers, done } = await worker(t, { FAKE_CCUSAGE: 'evil' });
-  handlers.refresh({ host: 'local' });
+  handlers.refresh({ host: 'local:local' });
   const status = await done();
   let text = '';
-  for (let part = 0; part < status.hosts[0].parts; part += 1) text += handlers.take({ job: status.job, host: 'local', part }).text;
+  for (let part = 0; part < status.hosts[0].parts; part += 1) text += handlers.take({ job: status.job, host: 'local:local', part }).text;
   const answers = JSON.stringify({ status, text }).replace(/</g, '\\u003c');
   const bridge = `<script>
 const { status, text } = ${answers};
@@ -448,7 +445,7 @@ window.orca = { plugin: { request: async (name, input) => {
   calls.push(name);
   if (name === 'settings.get') return { offline: true, metric: 'cost', by: 'machine' };
   if (name === 'settings.set') { sent = input; return { ok: true, settings: { offline: input.offline, metric: 'cost', by: 'machine' } }; }
-  return { job: 1, running: true, startedAt: 1, hosts: [{ id: 'local', name: 'this machine', state: 'running', parts: 0 }], known: [] };
+  return { job: 1, running: true, startedAt: 1, hosts: [{ key: 'local:local', id: 'local', name: 'this machine', state: 'running', parts: 0 }], known: [] };
 } } };
 const offline = () => document.querySelector('.switch input');
 addEventListener('load', () => setTimeout(() => {
@@ -495,11 +492,11 @@ test('bars show a per-host tooltip, Sessions opens on all hosts and all time, an
   handlers.refresh({ host: 'all' });
   const status = await done();
   const texts = {};
-  for (const host of ['local', 'env-farm']) {
+  for (const host of ['local:local', 'environment:env-farm']) {
     texts[host] = '';
     for (let part = 0; part < hostOf(status, host).parts; part += 1) texts[host] += handlers.take({ job: status.job, host, part }).text;
   }
-  const config = await handlers['config.get']({ host: 'env-farm' });
+  const config = await handlers['config.get']({ host: 'environment:env-farm' });
   const preview = { ok: true, token: 't1', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', command: 'npm install -g \'ccusage@20.0.49\' <img src=x onerror="window.pwned=1">' };
   const answers = JSON.stringify({ status, texts, config, preview }).replace(/</g, '\\u003c');
   const bridge = `<script>
@@ -545,7 +542,7 @@ addEventListener('load', () => {
     tab('Sessions').click();
     const [h2, r2] = document.querySelectorAll('.controls select');
     mark('sessions', h2.value + '/' + r2.value);
-    h2.value = 'env-farm'; h2.dispatchEvent(new Event('change'));
+    h2.value = 'environment:env-farm'; h2.dispatchEvent(new Event('change'));
   }, 400);
   setTimeout(() => button('Config').click(), 700);
   setTimeout(() => button('Update ccusage').click(), 1000);
@@ -587,12 +584,12 @@ test('a host without ccusage gets an Install button on its row; an offline host 
   const chrome = findChrome();
   if (!chrome) return t.skip('no headless Chrome');
   const hosts = [
-    { id: 'env-farm', name: 'farm', kind: 'environment', state: 'error', message: 'ccusage not installed on farm', installable: true, skipped: [], parts: 0, refreshedAt: 1 },
-    { id: 'ssh-1-demo', name: 'cold-box', kind: 'ssh', state: 'error', message: 'cold-box is not connected', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
-    { id: 'env-bare', name: 'bare', kind: 'environment', state: 'error', message: 'ccusage not installed on bare; npm not found there, so it cannot be installed from here', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
+    { key: 'environment:env-farm', id: 'env-farm', name: 'farm', kind: 'environment', state: 'error', message: 'ccusage not installed on farm', installable: true, skipped: [], parts: 0, refreshedAt: 1 },
+    { key: 'environment:env-cold', id: 'env-cold', name: 'cold-box', kind: 'environment', state: 'error', message: 'cold-box did not answer in time (180 s)', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
+    { key: 'environment:env-bare', id: 'env-bare', name: 'bare', kind: 'environment', state: 'error', message: 'ccusage not installed on bare; npm not found there, so it cannot be installed from here', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
   ];
-  const status = { job: 1, kind: 'load', running: false, startedAt: 1, finishedAt: 2, known: hosts.map(({ id, name, kind }) => ({ id, name, kind })), hosts };
-  const preview = { ok: true, token: 't1', kind: 'install', host: 'env-farm', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', command: "npm install -g 'ccusage@20.0.49'" };
+  const status = { job: 1, kind: 'load', running: false, startedAt: 1, finishedAt: 2, known: hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind })), hosts };
+  const preview = { ok: true, token: 't1', kind: 'install', host: 'environment:env-farm', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', command: "npm install -g 'ccusage@20.0.49'" };
   const installing = { job: 2, kind: 'install', running: true, startedAt: 3, finishedAt: null, known: status.known, hosts: [{ ...hosts[0], state: 'running', message: '', installable: false }] };
   const answers = JSON.stringify({ status, preview, installing });
   const bridge = `<script>
@@ -636,13 +633,154 @@ addEventListener('load', () => {
   const dom = execFileSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=3000', '--dump-dom', `file://${file}`], { encoding: 'utf8', timeout: 60_000 });
   const data = (k) => dom.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
   assert.equal(data('farm'), 'Install ccusage');
-  assert.equal(data('cold'), 'none', 'offline: no button');
+  assert.equal(data('cold'), 'none', 'a host that did not answer: no button');
   assert.equal(data('bare'), 'none', 'no npm: no button');
   assert.equal(data('dialog'), 'Install ccusage 20.0.49 on farm?');
   assert.equal(data('code'), "npm install -g 'ccusage@20.0.49'");
-  assert.equal(data('asked'), '{&quot;kind&quot;:&quot;install&quot;,&quot;host&quot;:&quot;env-farm&quot;}');
+  assert.equal(data('asked'), '{&quot;kind&quot;:&quot;install&quot;,&quot;host&quot;:&quot;environment:env-farm&quot;}');
   assert.equal(data('early'), '0', 'nothing runs before Confirm');
   assert.equal(data('run'), '{&quot;token&quot;:&quot;t1&quot;}');
   assert.match(data('row'), /installing ccusage…/);
   assert.equal(data('refresh'), 'true', 'Refresh is disabled while the install runs');
+});
+
+test('a slow host never holds the others: each loads on its own, within its own time limit', async (t) => {
+  const { handlers, calls, done, take } = await worker(t, { FAKE_REMOTE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '1500' });
+  const started = Date.now();
+  handlers.refresh({ host: 'all' });
+  let partial = null;
+  for (let i = 0; i < 200 && !partial; i += 1) {
+    const status = handlers.status();
+    if (status.running && hostOf(status, 'local:local')?.state === 'ok') partial = status;
+    else await sleep(20);
+  }
+  assert.ok(partial, 'this machine is done while the hung server still loads');
+  assert.equal(hostOf(partial, 'environment:env-farm').state, 'running');
+  assert.ok(hostOf(partial, 'environment:env-farm').startedAt > 0);
+  assert.equal(partial.timeoutMs, 1500);
+  assert.equal(take(partial, 'local:local').sessionCount, ccusageOutput().session.length, 'its result can be taken already');
+  const status = await done();
+  const elapsed = Date.now() - started;
+  assert.match(hostOf(status, 'environment:env-farm').message, /^farm did not answer in time \(2 s\)$/);
+  assert.ok(elapsed < 1500 + 3000, `the whole Refresh ends soon after one host's limit (${elapsed} ms)`);
+  assert.equal(terminals(calls(), 'create').length, 1);
+  assert.equal(terminals(calls(), 'close').length, 1, 'the timed-out terminal is closed');
+});
+
+test('Cancel stops a running load, closes its terminal and keeps what already came in', async (t) => {
+  const { handlers, calls, done } = await worker(t, { FAKE_REMOTE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '60000' });
+  assert.equal(handlers.cancel().running, false, 'nothing to cancel before a Refresh');
+  handlers.refresh({ host: 'all' });
+  for (let i = 0; i < 200 && !terminals(calls(), 'create').length; i += 1) await sleep(20);
+  for (let i = 0; i < 200 && hostOf(handlers.status(), 'local:local')?.state !== 'ok'; i += 1) await sleep(20);
+  const started = Date.now();
+  assert.equal(handlers.cancel().cancelling, true);
+  const status = await done();
+  assert.ok(Date.now() - started < 3000, 'a cancel ends the load at once');
+  assert.equal(hostOf(status, 'environment:env-farm').message, 'farm: cancelled');
+  assert.equal(hostOf(status, 'local:local').state, 'ok', 'a host already in is kept');
+  assert.equal(terminals(calls(), 'close').length, 1, 'the cancelled terminal is closed');
+  assert.equal(handlers.cancel().refused, 'nothing_to_cancel', 'nothing left to cancel');
+  assert.equal(handlers.refresh({ host: 'all' }).job, status.job + 1, 'Refresh works again');
+});
+
+test('a hung local ccusage is killed by Cancel', async (t) => {
+  const { handlers, done } = await worker(t, { FAKE_CCUSAGE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '60000' });
+  handlers.refresh({ host: 'local:local' });
+  await sleep(300);
+  handlers.cancel();
+  const status = await done();
+  assert.equal(hostOf(status, 'local:local').message, 'this machine: cancelled');
+});
+
+test('the nodes are this machine and the saved Orca servers, each once, never the SSH targets', async (t) => {
+  const environments = [
+    { id: 'env-a', name: 'farm', runtimeId: 'rt-farm' },
+    { id: 'env-a', name: 'farm', runtimeId: 'rt-farm' },
+    { id: 'env-b', name: 'farm-again', runtimeId: 'rt-farm' },
+    { id: 'env-me', name: 'me-as-server', runtimeId: 'rt-self' },
+    { id: 'env-lab', name: 'farm', runtimeId: 'rt-lab' },
+  ];
+  const { handlers, calls, done } = await worker(t, {
+    FAKE_ENVIRONMENTS: JSON.stringify(environments), FAKE_SELF: 'rt-self', FAKE_MACHINE: 'dev-box',
+  });
+  handlers.refresh({ host: 'all' });
+  const status = await done();
+  assert.deepEqual(status.known.map((h) => [h.key, h.name, h.also]), [
+    ['local:local', 'dev-box', ['me-as-server']],
+    ['environment:env-a', 'farm', ['farm-again']],
+    ['environment:env-lab', 'farm (2)', []],
+  ]);
+  assert.deepEqual(status.hosts.map((h) => h.key), status.known.map((h) => h.key));
+  assert.equal(terminals(calls(), 'create').length, 2, 'each server is read once, and this machine is not read again as a server');
+  assert.ok(!calls().some((c) => c.tool === 'orca' && c.argv.join(' ').startsWith('host list')));
+});
+
+test('the page shows each host once, drops hosts no longer listed, shows partial results and can cancel', async (t) => {
+  const chrome = findChrome();
+  if (!chrome) return t.skip('no headless Chrome');
+  const text = JSON.stringify({ ...normalize(ccusageOutput()), skipped: [] });
+  const row = (key, name, kind, state = 'ok') => ({
+    key, id: key.split(':')[1], name, kind, state, message: state === 'error' ? `${name} did not answer in time (180 s)` : '',
+    skipped: [], parts: state === 'ok' ? 1 : 0, startedAt: 1, refreshedAt: state === 'running' ? null : 2,
+  });
+  const status = (job, running, hosts) => ({
+    job, kind: 'load', running, cancelling: false, startedAt: 1, finishedAt: running ? null : 3, timeoutMs: 180000,
+    known: hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind, also: [] })), warning: '', hosts,
+  });
+  const first = status(1, false, [row('local:local', 'this machine', 'local'), row('environment:env-old', 'box', 'environment'), row('environment:env-1', 'server', 'environment')]);
+  // A server was removed and paired again (a new id), and a second server has the same name.
+  const loading = status(2, true, [row('local:local', 'this machine', 'local'), row('environment:env-new', 'box', 'environment', 'error'),
+    row('environment:env-1', 'server', 'environment', 'running'), row('environment:env-2', 'server (2)', 'environment', 'running')]);
+  const answers = JSON.stringify({ first, loading, text }).replace(/</g, '\\u003c');
+  const bridge = `<script>
+const { first, loading, text } = ${answers};
+const calls = [];
+let now = first;
+window.orca = { plugin: { request: async (name) => {
+  calls.push(name);
+  if (name === 'take') return { part: 0, parts: 1, text };
+  if (name === 'settings.get') return { offline: false, metric: 'cost', by: 'machine' };
+  if (name === 'cancel') { now = { ...loading, cancelling: true }; return now; }
+  return now;
+} } };
+const mark = (k, v) => { document.body.dataset[k] = String(v); };
+const names = () => [...document.querySelectorAll('.host .name')].map((n) => n.textContent).join('|');
+const cancel = () => [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Cancel'));
+addEventListener('load', () => {
+  document.querySelector('.btn.primary').click();
+  setTimeout(() => {
+    mark('before', names());
+    mark('nocancel', String(!cancel()));
+    now = loading;
+    document.querySelector('.btn.primary').click();
+  }, 300);
+  setTimeout(() => {
+    mark('rows', names());
+    mark('options', [...document.querySelector('label.field select').options].map((o) => o.value).join('|'));
+    mark('legend', [...document.querySelectorAll('.legend .item')].map((n) => n.textContent).join('|'));
+    mark('loadingrow', document.querySelectorAll('.host')[2]?.textContent ?? 'none');
+    mark('chart', String(Boolean(document.querySelector('.bars'))));
+    cancel().click();
+  }, 600);
+  setTimeout(() => {
+    mark('cancelled', calls.filter((c) => c === 'cancel').length);
+    mark('cancelbutton', cancel()?.textContent + '/' + cancel()?.disabled);
+  }, 900);
+});
+</script>`;
+  const dir = scratch(t);
+  const file = join(dir, 'page.html');
+  writeFileSync(file, page().replace('<head>', `<head>\n${bridge}`));
+  const dom = execFileSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=3000', '--dump-dom', `file://${file}`], { encoding: 'utf8', timeout: 60_000 });
+  const data = (k) => dom.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
+  assert.equal(data('before'), 'this machine|box|server');
+  assert.equal(data('nocancel'), 'true', 'no Cancel when nothing loads');
+  assert.equal(data('rows'), 'this machine|box|server|server (2)', 'the removed server is gone and no row repeats');
+  assert.equal(data('options'), 'all|local:local|environment:env-new|environment:env-1|environment:env-2');
+  assert.equal(data('legend'), 'server|this machine', 'the removed host\'s data is dropped; a host still loading keeps its last result');
+  assert.match(data('loadingrow'), /loading… \d+ s of 180 s/);
+  assert.equal(data('chart'), 'true', 'what came in is shown while others still load');
+  assert.equal(data('cancelled'), '1');
+  assert.equal(data('cancelbutton'), 'Cancelling…/true');
 });

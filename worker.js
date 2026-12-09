@@ -17,6 +17,7 @@ export default function activate(orca) {
   const handle = (name, fn) => orca.panels.handle(name, (input = {}) => fn(input ?? {}));
   handle('refresh', ({ host }) => get().refresh({ host: String(host ?? 'all') }));
   handle('status', () => service?.status() ?? { job: null, running: false });
+  handle('cancel', () => service?.cancel() ?? { job: null, running: false });
   handle('take', ({ job, host, part }) => service?.take({
     job: Number(job), host: String(host), part: Number(part) || 0,
   }) ?? null);

@@ -33,6 +33,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     job: null,
     kind: 'load',
     running: false,
+    cancelling: false,
+    timeoutMs: null,
     offline: false,
     metric: 'cost',
     by: 'machine',
@@ -56,7 +58,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   async function takeReport(job, host) {
     let text = '';
     for (let part = 0, parts = 1; part < parts; part += 1) {
-      const answer = await ask('take', { job, host: host.id, part });
+      const answer = await ask('take', { job, host: host.key, part });
       if (!answer) return null;
       parts = answer.parts;
       text += answer.text;
@@ -69,30 +71,45 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.job = status.job;
     state.kind = status.kind ?? state.kind;
     state.running = status.running;
-    if (status.known?.length) state.known = status.known;
+    state.cancelling = Boolean(status.cancelling);
+    state.timeoutMs = status.timeoutMs ?? state.timeoutMs;
+    if (status.known?.length) forget(status.known);
     if (status.kind === 'update') {
       state.write = { kind: status.kind, ...(status.hosts?.[0] ?? {}), running: status.running };
       return;
     }
     state.warning = status.warning ?? '';
     for (const host of status.hosts ?? []) {
-      const seen = state.hosts.get(host.id);
+      const seen = state.hosts.get(host.key);
       const fresh = !seen || seen.job !== status.job || seen.state !== host.state;
-      state.hosts.set(host.id, { ...host, job: status.job });
+      state.hosts.set(host.key, { ...host, job: status.job });
       if (fresh && host.state === 'ok' && host.parts > 0) {
         try {
           const report = await takeReport(status.job, host);
-          if (report) state.reports.set(host.id, { name: host.name, report, at: host.refreshedAt });
+          if (report) state.reports.set(host.key, { name: host.name, report, at: host.refreshedAt });
         } catch {
-          state.hosts.set(host.id, { ...host, job: status.job, state: 'error', message: `${host.name}: the result could not be read` });
+          state.hosts.set(host.key, { ...host, job: status.job, state: 'error', message: `${host.name}: the result could not be read` });
         }
       }
-      if (host.state === 'error') state.reports.delete(host.id);
+      if (host.state === 'error') state.reports.delete(host.key);
     }
     if (!status.running) {
       state.lastLoaded = status.finishedAt;
       const hosts = status.hosts ?? [];
       state.failed = Boolean(status.warning) || (hosts.length > 0 && hosts.every((x) => x.state === 'error'));
+    }
+  }
+
+  // The latest host list is the only one: a host no longer listed (removed, or now folded into
+  // another) loses its row and its data, and a kept host takes its current name.
+  function forget(known) {
+    state.known = known;
+    const names = new Map(known.map((host) => [host.key, host.name]));
+    for (const map of [state.hosts, state.reports]) {
+      for (const [key, value] of map) {
+        if (!names.has(key)) map.delete(key);
+        else value.name = names.get(key);
+      }
     }
   }
 
@@ -133,6 +150,18 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.write = null;
     render();
     begin(() => ask('refresh', { host: state.host }));
+  }
+
+  async function cancel() {
+    if (!state.running || state.kind !== 'load') return;
+    state.cancelling = true;
+    render();
+    try {
+      await absorb(await ask('cancel', {}));
+    } catch {
+      state.warning = 'the plugin worker did not answer';
+    }
+    render();
   }
 
   function takeSettings(settings) {
@@ -213,6 +242,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   function header() {
     const failed = state.failed && !state.running;
     const writing = state.running && state.kind !== 'load';
+    const loading = state.running && !writing;
     const button = h('button', {
       type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
       'aria-busy': state.running ? 'true' : null,
@@ -227,7 +257,10 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return h('header', { class: 'top' },
       h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
         h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
-      h('div', { class: 'row' }, offline, button));
+      h('div', { class: 'row' }, offline, loading ? h('button', {
+        type: 'button', class: 'btn', onClick: cancel, disabled: state.cancelling,
+        text: state.cancelling ? 'Cancelling…' : 'Cancel',
+      }) : null, button));
   }
 
   function select(label, value, options, onChange) {
@@ -237,8 +270,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   }
 
   function controls() {
-    const hostOptions = [['all', 'All hosts'], ...state.known.map((host) => [host.id, host.name])];
-    if (state.host !== 'all' && !state.known.some((x) => x.id === state.host)) state.host = 'all';
+    const hostOptions = [['all', 'All hosts'], ...state.known.map((host) => [host.key, host.name])];
+    if (state.host !== 'all' && !state.known.some((x) => x.key === state.host)) state.host = 'all';
     const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...VIEWS.map(([id, text]) => h('button', {
       type: 'button', role: 'tab', 'aria-selected': state.view === id ? 'true' : 'false',
       text,
@@ -267,9 +300,19 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       }, icon(ICON_SETTINGS, 'ico'), h('span', { text: 'Config' })));
   }
 
+  // A host still loading shows how long it has run and its limit, so a slow one is plain to see.
+  function loadingText(host) {
+    if (host.state === 'waiting' || !host.startedAt) return 'waiting…';
+    const seconds = Math.max(0, Math.round((now() - host.startedAt) / 1000));
+    const limit = state.timeoutMs ? ` of ${Math.round(state.timeoutMs / 1000)} s` : '';
+    return `${state.cancelling ? 'cancelling' : 'loading'}… ${seconds} s${limit}`;
+  }
+
   function hostList() {
+    const order = state.known.map((host) => host.key);
     const rows = [...state.hosts.values()]
-      .filter((host) => state.host === 'all' || host.id === state.host);
+      .filter((host) => state.host === 'all' || host.key === state.host)
+      .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
     if (!rows.length && !state.warning) return null;
     return h('ul', { class: 'hosts' },
       state.warning ? h('li', { class: 'host', 'data-state': 'error' }, h('span', { class: 'dot' }),
@@ -278,14 +321,15 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         const installing = state.running && state.kind === 'install' && host.job === state.job && !host.note;
         const text = host.state === 'ok' ? `loaded ${clock(host.refreshedAt)}`
           : host.state === 'error' ? host.message
-            : installing ? 'installing ccusage…' : 'refreshing…';
+            : installing ? 'installing ccusage…' : loadingText(host);
         return h('li', { class: 'host', 'data-state': host.state },
-          h('span', { class: state.reports.has(host.id) ? `dot ${tone(host.name)}` : 'dot', 'aria-hidden': 'true' }),
+          h('span', { class: state.reports.has(host.key) ? `dot ${tone(host.name)}` : 'dot', 'aria-hidden': 'true' }),
           h('span', { class: 'name', text: host.name }),
+          host.also?.length ? h('span', { class: 'muted small', text: `also paired as ${host.also.join(', ')}` }) : null,
           h('span', { class: 'muted', text }),
           host.state === 'error' && host.installable ? h('button', {
             type: 'button', class: 'btn small', disabled: state.running, text: 'Install ccusage',
-            onClick: () => askToRun('install', host.id),
+            onClick: () => askToRun('install', host.key),
           }) : null,
           host.note ? h('span', { class: 'badge', text: host.note }) : null,
           ...(host.skipped ?? []).map((skip) => h('span', {
@@ -308,7 +352,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     const info = state.config;
     if (!info) return h('section', { class: 'card config' }, h('p', { class: 'muted', text: state.configNote || 'Reading Config…' }));
     const { config, detected } = info;
-    const name = state.known.find((x) => x.id === state.host)?.name ?? state.host;
+    const name = state.known.find((x) => x.key === state.host)?.name ?? state.host;
     const form = h('form', { class: 'cgrid' },
       field('ccusage command or path', h('input', { name: 'ccusage', value: config.ccusage, placeholder: detected.ccusage || 'ccusage', spellcheck: 'false' }), 'Empty: the ccusage found on the host\'s PATH.'),
       field('Project folder for the terminal', h('input', { name: 'folder', value: config.folder, list: 'cw-folders', placeholder: 'any workspace on this host', spellcheck: 'false' }),
