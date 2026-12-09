@@ -1,10 +1,10 @@
-// Stands in for the orca CLI. It knows three hosts: this machine, a paired server "farm" with
-// ccusage, and an SSH target that is not connected. FAKE_REMOTE sets what farm does: ok | missing |
-// hang | noproject. A terminal's text is built the way a shell shows it: welcome text, the echoed
-// command, then the output, with long lines wrapped at 80 columns.
+// Stands in for the orca CLI. It knows three hosts: this machine, a paired server "farm" and an SSH
+// target that is not connected. A terminal really runs the script it was given, with bash, in a fake
+// home (FAKE_HOME) and with FAKE_HOST_PATH as its PATH, so the host scripts are tested as written.
+// FAKE_REMOTE: ok | hang (the script never answers) | noproject. Output is shown the way a shell
+// shows it: welcome text, the typed command, then the output, with long lines wrapped at 80.
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
-import { ccusageOutput } from './fixtures.js';
 
 const argv = process.argv.slice(2);
 const log = process.env.FAKE_LOG;
@@ -13,6 +13,7 @@ const remote = process.env.FAKE_REMOTE ?? 'ok';
 const value = (flag) => argv[argv.indexOf(flag) + 1];
 const words = argv.slice(0, argv.findIndex((a) => a.startsWith('--'))).join(' ');
 const reply = (result) => process.stdout.write(JSON.stringify({ id: '1', ok: true, result }));
+const state = process.env.FAKE_STATE;
 
 function wrap(line, width = 80) {
   const out = [];
@@ -20,22 +21,23 @@ function wrap(line, width = 80) {
   return out.length ? out : [''];
 }
 
-function screen(command) {
-  const lines = ['Welcome to a demo shell', `demo@farm ~> ${command}`];
-  if (remote === 'hang') return lines;
-  lines.push('CW_BEGIN');
-  if (remote === 'missing') {
-    lines.push('CW_NO_CCUSAGE');
-  } else {
-    const body = gzipSync(JSON.stringify(ccusageOutput())).toString('base64');
-    for (let at = 0; at < body.length; at += 76) lines.push(body.slice(at, at + 76));
-    lines.push('CW_EXIT_0');
+function run(command) {
+  const match = command.match(/^echo ([A-Za-z0-9+/=]+) \| base64 -d \| bash$/);
+  if (!match) return ['bash: unexpected command'];
+  if (remote === 'hang') return [];
+  const script = Buffer.from(match[1], 'base64').toString('utf8');
+  let output;
+  try {
+    output = execFileSync('/bin/bash', ['-c', script], {
+      env: { PATH: process.env.FAKE_HOST_PATH, HOME: process.env.FAKE_HOME, FAKE_LOG: log ?? '', FAKE_NPM: process.env.FAKE_NPM ?? '', FAKE_CCUSAGE: process.env.FAKE_CCUSAGE ?? '' },
+      encoding: 'utf8',
+    });
+  } catch (error) {
+    output = `${error.stdout ?? ''}`;
   }
-  lines.push('CW_END', 'demo@farm ~> ');
-  return lines.flatMap((line) => wrap(line));
+  return output.split('\n');
 }
 
-const state = `${process.env.FAKE_STATE}`;
 switch (words) {
   case 'host list':
     reply({ hosts: [
@@ -46,16 +48,19 @@ switch (words) {
     break;
   case 'worktree ps':
     reply({ worktrees: remote === 'noproject' ? [] : [
-      { worktreeId: 'repo-1::/srv/demo/other', hostId: 'local', isMainWorktree: false, isArchived: false },
-      { worktreeId: 'repo-1::/srv/demo/main', hostId: 'local', isMainWorktree: true, isArchived: false },
+      { worktreeId: 'repo-1::/srv/demo/other', path: '/srv/demo/other', hostId: 'local', isMainWorktree: false, isArchived: false },
+      { worktreeId: 'repo-1::/srv/demo/main', path: '/srv/demo/main', hostId: 'local', isMainWorktree: true, isArchived: false },
     ] });
     break;
-  case 'terminal create':
-    writeFileSync(state, value('--command'));
+  case 'terminal create': {
+    const command = value('--command');
+    const lines = ['Welcome to a demo shell', `demo@farm ~> ${command}`, ...run(command), 'demo@farm ~> '];
+    writeFileSync(state, JSON.stringify(lines.flatMap((line) => wrap(line))));
     reply({ terminal: { handle: 'term_demo_1', title: value('--title') } });
     break;
+  }
   case 'terminal read': {
-    const all = screen(existsSync(state) ? readFileSync(state, 'utf8') : '');
+    const all = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')) : [];
     const from = Number(value('--cursor'));
     const limit = Number(value('--limit'));
     const tail = all.slice(from, from + limit);

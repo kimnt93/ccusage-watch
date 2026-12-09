@@ -6,13 +6,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { lockedAgent, missingPrices, warnings, withSkips, SKIP_PATH } from '../lib/ccusage.js';
+import { lockedAgent, missingPrices, warnings, withSkips } from '../lib/ccusage.js';
+import { EMPTY, SKIP_PATH } from '../lib/config.js';
 import { extract } from '../lib/extract.js';
-import { pickWorktree, remoteCommand } from '../lib/remote.js';
+import { pickWorktree } from '../lib/remote.js';
+import { loadScript, typed } from '../lib/scripts.js';
 import { normalize } from '../lib/report.js';
 import { message, parseHosts } from '../lib/service.js';
 import {
-  folderName, groupDays, inRange, mergeReports, monthOf, periodLabel, sortSessions, sumRows,
+  folderName, groupDays, inRange, stackByHost, mergeReports, monthOf, periodLabel, sortSessions, sumRows,
   topModel, weekOf,
 } from '../ui/group.js';
 import { ccusageOutput } from './fixtures.js';
@@ -98,7 +100,7 @@ function screen(lines) {
 test('extract reads the payload between markers despite welcome text, the echo and wrapping', () => {
   const body = gzipSync(JSON.stringify({ daily: [] })).toString('base64');
   const lines = screen([
-    'Welcome to fish', `me@box ~> ${remoteCommand()}`, 'CW_BEGIN',
+    'Welcome to fish', `me@box ~> ${typed(loadScript(EMPTY))}`, 'CW_BEGIN',
     `  ${body.slice(0, 10)}  `, body.slice(10), 'CW_EXIT_0', 'CW_END', 'me@box ~> ',
   ]);
   assert.deepEqual(extract(lines), { raw: { daily: [] }, stderr: '' });
@@ -112,20 +114,23 @@ test('extract reports a missing ccusage, a failure with its error text, and dama
   assert.throws(() => extract(['CW_BEGIN', 'not base64!', 'CW_EXIT_0', 'CW_END']), (e) => e.code === 'bad_output');
   assert.throws(() => extract(['CW_BEGIN', 'AAAA', 'CW_EXIT_0', 'CW_END']), (e) => e.code === 'bad_output');
   assert.throws(() => extract(['echo', 'CW_END']), /start of the output/);
+  assert.throws(() => extract(['CW_BEGIN', 'CW_END']), /no exit status/);
 });
 
-test('the remote command works in a real shell, with and without ccusage', (t) => {
+test('the load script works in a real shell, with and without ccusage', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ccusage-watch-shell-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const data = JSON.stringify({ daily: [{ period: '2026-01-01' }] });
   writeFileSync(join(dir, 'ccusage'), `#!/bin/sh\nif [ "$ANTIGRAVITY_DATA_DIR" = "${SKIP_PATH}" ]; then printf '%s' '${data}'; else echo 'Failed to inspect Antigravity database: database is locked (code 5)' >&2; exit 1; fi\n`, { mode: 0o755 });
-  const run = (command, path) => execFileSync('/bin/sh', ['-c', command], {
+  const run = (script, path) => execFileSync('/bin/sh', ['-c', typed(script)], {
     env: { PATH: `${path}:/usr/bin:/bin` }, encoding: 'utf8',
   }).split('\n');
-  assert.throws(() => extract(run(remoteCommand(), dir)), (e) => lockedAgent(e.detail) === 'Antigravity');
-  assert.deepEqual(extract(run(remoteCommand(['ANTIGRAVITY_DATA_DIR']), dir)).raw, JSON.parse(data));
-  assert.throws(() => extract(run(remoteCommand(), join(dir, 'none'))), (e) => e.code === 'missing');
-  assert.throws(() => remoteCommand(['PATH']), /unknown skip/);
+  const config = { ...EMPTY, env: {}, skip: [] };
+  assert.throws(() => extract(run(loadScript(config), dir)), (e) => lockedAgent(e.detail) === 'Antigravity');
+  assert.deepEqual(extract(run(loadScript(config, ['ANTIGRAVITY_DATA_DIR']), dir)).raw, JSON.parse(data));
+  assert.deepEqual(extract(run(loadScript({ ...config, skip: ['antigravity'] }), dir)).raw, JSON.parse(data));
+  assert.throws(() => extract(run(loadScript(config), join(dir, 'none'))), (e) => e.code === 'missing');
+  assert.match(typed(loadScript(config)), /^echo [A-Za-z0-9+/=]+ \| base64 -d \| bash$/);
 });
 
 test('a lock is retried once, then that agent is skipped and named', async () => {
@@ -190,6 +195,8 @@ test('hosts and workspaces are read defensively', () => {
     { kind: 'other', id: 'z' },
   ] });
   assert.deepEqual(hosts.map((h) => [h.id, h.name, h.connected]), [['local', 'this machine', true], ['ssh-1', 'a b', false]]);
+  assert.equal(pickWorktree([{ worktreeId: 'r::/x', path: '/x', hostId: 'local' }, { worktreeId: 'r::/y', path: '/y', hostId: 'local', isMainWorktree: true }], 'local', '/x'), 'r::/x');
+  assert.equal(pickWorktree([{ worktreeId: 'r::/x', path: '/x', hostId: 'local' }], 'local', '/elsewhere'), null);
   assert.equal(pickWorktree([
     { worktreeId: 'r::/a', hostId: 'ssh-2', isMainWorktree: true },
     { worktreeId: 'r::/b', hostId: 'local', isArchived: true },
@@ -197,4 +204,21 @@ test('hosts and workspaces are read defensively', () => {
     { worktreeId: 'r::/d', hostId: 'local', isMainWorktree: true },
   ], 'local'), 'r::/d');
   assert.equal(pickWorktree([{ worktreeId: '-x', hostId: 'local' }], 'local'), null);
+});
+
+test('bars stack by host, keep each host\'s colour slot, and fill empty days', () => {
+  const day = (date, total, cost) => ({ date, input: total, output: 0, cacheWrite: 0, cacheRead: 0, total, cost, models: {}, agents: [] });
+  const rows = stackByHost([
+    { host: 'a', report: { days: [day('2026-12-01', 10, 1), day('2026-12-04', 5, 0.5)] } },
+    { host: 'b', report: { days: [day('2026-12-04', 7, 2)] } },
+  ], 'daily', 'all', new Date(2026, 11, 5));
+  assert.deepEqual(rows.map((r) => [r.key, r.total, r.parts.map((p) => `${p.host}${p.index}:${p.total}`)]), [
+    ['2026-12-04', 12, ['a0:5', 'b1:7']],
+    ['2026-12-03', 0, []],
+    ['2026-12-02', 0, []],
+    ['2026-12-01', 10, ['a0:10']],
+  ]);
+  assert.equal(rows[0].cost, 2.5);
+  const months = stackByHost([{ host: 'a', report: { days: [day('2026-11-30', 1, 0), day('2026-12-01', 2, 0)] } }], 'monthly', 'all', new Date(2026, 11, 5));
+  assert.deepEqual(months.map((r) => [r.key, r.total]), [['2026-12', 2], ['2026-11', 1]]);
 });

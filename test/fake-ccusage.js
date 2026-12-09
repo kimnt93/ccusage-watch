@@ -4,7 +4,11 @@
 import { appendFileSync } from 'node:fs';
 import { ccusageOutput } from './fixtures.js';
 
-const mode = process.env.FAKE_CCUSAGE ?? 'ok';
+const mode = process.env.FAKE_CCUSAGE || 'ok';
+if (process.argv[2] === '--version') {
+  process.stdout.write('ccusage 20.0.49\n');
+  process.exit(0);
+}
 const skipped = process.env.ANTIGRAVITY_DATA_DIR === '/nonexistent/ccusage-watch-skip';
 if (process.env.FAKE_LOG) {
   appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({
