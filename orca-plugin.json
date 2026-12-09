@@ -4,16 +4,26 @@
   "publisher": "kimnt93",
   "name": "ccusage-watch",
   "version": "1.0.0",
-  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh, with your user account's access; keeps results in memory and makes no network requests.",
-  "author": { "name": "kimnt93", "url": "https://github.com/kimnt93" },
+  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can update ccusage or write a small wrapper on a host when you confirm. Runs with your user account's access and keeps usage in memory.",
+  "author": {
+    "name": "kimnt93",
+    "url": "https://github.com/kimnt93"
+  },
   "repository": "https://github.com/kimnt93/ccusage-watch",
   "homepage": "https://github.com/kimnt93/ccusage-watch",
   "license": "MIT",
   "icon": "images/icon.png",
-  "engines": { "orca": ">=1.4.248" },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "worker.js",
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ],
   "contributes": {
     "panels": [
       {
@@ -27,7 +37,9 @@
       {
         "id": "board",
         "title": "ccusage-watch",
-        "extensions": [".ccusagewatch"],
+        "extensions": [
+          ".ccusagewatch"
+        ],
         "entry": "plugin/board.html"
       }
     ],
@@ -41,23 +53,33 @@
   },
   "cover": {
     "path": "images/cover.png",
-    "alt": "ccusage-watch showing token and cost totals, a bar chart per week and a table of weeks with their models. Demo data."
+    "alt": "ccusage-watch showing token and cost totals, weekly bars stacked by host with a tooltip for one week, and a legend. Demo data."
   },
   "screenshots": [
     {
       "path": "images/overview.png",
-      "alt": "All hosts: totals, the agents included, a per-host table, token and cost charts per day and a table of days. Demo data.",
-      "caption": "Every host at once, by day (demo data)"
+      "alt": "All hosts by day: totals, the agents included, a per-host table, and token and cost bars stacked by host with a hover tooltip. Demo data.",
+      "caption": "Every host at once, by day, with a bar tooltip (demo data)"
     },
     {
       "path": "images/sessions.png",
-      "alt": "The sessions view: one row per session with project folder, models, tokens, cost and last activity, sorted by cost. Demo data.",
-      "caption": "Sessions, sortable by any column (demo data)"
+      "alt": "The sessions view for all hosts and all time: project folder, host, models, tokens, cost and last activity, sorted by cost. Demo data.",
+      "caption": "Sessions across every host, sortable by any column (demo data)"
     },
     {
       "path": "images/light.png",
-      "alt": "The monthly view in Orca's light theme, with one host that could not be reached and one skipped agent. Demo data.",
-      "caption": "Monthly totals, light theme, with a host message (demo data)"
+      "alt": "The monthly view in Orca's light theme with a cost tooltip, one host that could not be reached and one skipped agent. Demo data.",
+      "caption": "Monthly totals, light theme (demo data)"
+    },
+    {
+      "path": "images/config.png",
+      "alt": "The Config area for one host: ccusage command, project folder, time zone, agent data paths and agents to include, with Update and Set up buttons. Demo data.",
+      "caption": "Per-host Config (demo data)"
+    },
+    {
+      "path": "images/confirm.png",
+      "alt": "The confirmation before Set up, showing the exact wrapper text that would be written. Demo data.",
+      "caption": "Set up shows exactly what it writes before it runs (demo data)"
     }
   ]
 }

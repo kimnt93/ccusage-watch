@@ -42,8 +42,19 @@ async function realState() {
     }
     reports[host.id] = JSON.parse(text);
   }
+  // Config and the confirmation text are read only: a preview writes nothing and its token is
+  // dropped with the service.
+  const configs = {};
+  const previews = {};
+  for (const host of status.hosts) {
+    configs[host.id] = await service.configGet({ host: host.id });
+    previews[host.id] = {
+      update: await service.preview({ kind: 'update', host: host.id }),
+      setup: await service.preview({ kind: 'setup', host: host.id }),
+    };
+  }
   service.close();
-  return { now: null, hosts: status.hosts, reports };
+  return { now: null, hosts: status.hosts, reports, configs, previews };
 }
 
 // The stand-in answers refresh, status and take the way the worker does after a finished refresh.
@@ -66,6 +77,8 @@ function stub(state, shot) {
   window.orca = { plugin: { request: async (name, input) => {
     if (name === 'refresh' || name === 'status') return status;
     if (name === 'take') return { part: 0, parts: 1, text: JSON.stringify(state.reports[input.host]) };
+    if (name === 'config.get') return state.configs[input.host];
+    if (name === 'preview') return state.previews[input.host][input.kind];
     return null;
   } } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -93,6 +106,20 @@ function stub(state, shot) {
     for (const column of shot.sort ?? []) {
       [...document.querySelectorAll('th .sort')].find((b) => b.textContent.startsWith(column))?.click();
     }
+    const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith(text));
+    if (shot.config) {
+      button('Config').click();
+      await wait(200);
+      if (shot.confirm) {
+        button(shot.confirm === 'update' ? 'Update ccusage' : 'Set up').click();
+        await wait(200);
+      }
+    }
+    if (shot.hover != null) {
+      const charts = document.querySelectorAll('.bars');
+      const columns = charts[shot.chart ?? 0]?.querySelectorAll('.col') ?? [];
+      columns[Math.min(shot.hover, columns.length - 1)]?.dispatchEvent(new MouseEvent('mouseenter'));
+    }
   });
 })();
 </script>
@@ -115,41 +142,46 @@ function render(chrome, html, out, [width, height]) {
 }
 
 const DEMO_SHOTS = [
-  { name: 'cover', size: [1600, 1000], theme: 'dark', refresh: true, host: 'all', range: '365d', view: 'Weekly' },
-  { name: 'overview', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily' },
-  { name: 'sessions', size: [1280, 800], theme: 'dark', refresh: true, host: 'local', range: 'all', view: 'Sessions', sort: ['Cost'] },
-  { name: 'light', size: [1280, 800], theme: 'light', refresh: true, host: 'all', range: 'all', view: 'Monthly' },
-  { name: 'sidebar', size: [380, 900], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily' },
+  { name: 'cover', size: [1600, 1000], theme: 'dark', refresh: true, host: 'all', range: '365d', view: 'Weekly', hover: 40 },
+  { name: 'overview', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', hover: 24 },
+  { name: 'sessions', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions', sort: ['Cost'] },
+  { name: 'light', size: [1280, 800], theme: 'light', refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 9, chart: 1 },
+  { name: 'config', size: [1280, 800], theme: 'dark', refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', config: true },
+  { name: 'confirm', size: [1280, 800], theme: 'dark', refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', config: true, confirm: 'setup' },
 ];
 
-// For the owner's design review: every view, the button's states, the host picker, both themes.
+// For the owner's review: every view in both themes, the tooltip, Config, both confirmations and
+// the button's states.
 function designShots() {
   const shots = [];
   for (const theme of ['light', 'dark']) {
     for (const view of ['Daily', 'Weekly', 'Monthly', 'Sessions']) {
       const range = view === 'Daily' ? '30d' : view === 'Weekly' ? '365d' : 'all';
-      shots.push({ name: `${theme}-${view.toLowerCase()}-wide`, size: [1280, 800], theme, refresh: true, host: 'all', range, view, sort: view === 'Sessions' ? ['Cost'] : null });
-      shots.push({ name: `${theme}-${view.toLowerCase()}-sidebar`, size: [380, 1400], theme, refresh: true, host: 'all', range, view });
+      shots.push({ name: `${theme}-${view.toLowerCase()}`, size: [1280, 800], theme, refresh: true, host: 'all', range, view, sort: view === 'Sessions' ? ['Cost'] : null, hover: view === 'Sessions' ? null : 6 });
     }
-    shots.push({ name: `${theme}-button-idle`, size: [380, 360], theme, refresh: false });
-    shots.push({ name: `${theme}-button-loading`, size: [380, 360], theme, refresh: true, mode: 'loading' });
-    shots.push({ name: `${theme}-button-error`, size: [380, 360], theme, refresh: true, mode: 'error' });
-    shots.push({ name: `${theme}-host-picker`, size: [380, 360], theme, refresh: true, mode: 'picker' });
+    shots.push({ name: `${theme}-config`, size: [1280, 900], theme, refresh: true, host: 'local', range: '30d', view: 'Daily', config: true });
+    shots.push({ name: `${theme}-confirm-update`, size: [1280, 800], theme, refresh: true, host: 'demo-build-box', view: 'Daily', config: true, confirm: 'update' });
+    shots.push({ name: `${theme}-confirm-setup`, size: [1280, 800], theme, refresh: true, host: 'demo-build-box', view: 'Daily', config: true, confirm: 'setup' });
+    shots.push({ name: `${theme}-button-idle`, size: [1280, 400], theme, refresh: false });
+    shots.push({ name: `${theme}-button-loading`, size: [1280, 400], theme, refresh: true, mode: 'loading' });
+    shots.push({ name: `${theme}-button-error`, size: [1280, 400], theme, refresh: true, mode: 'error' });
   }
   return shots;
 }
 
 function realShots(state) {
   const shots = [];
-  for (const host of state.hosts) {
-    const slug = host.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
-    for (const theme of ['light', 'dark']) {
-      shots.push({ name: `${slug}-${theme}-daily`, size: [1280, 800], theme, refresh: true, host: host.id, range: '30d', view: 'Daily' });
-      shots.push({ name: `${slug}-${theme}-sidebar`, size: [380, 900], theme, refresh: true, host: host.id, range: '30d', view: 'Daily' });
-    }
+  for (const theme of ['light', 'dark']) {
+    shots.push({ name: `all-${theme}-daily-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', hover: 29 });
+    shots.push({ name: `all-${theme}-monthly-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 99, chart: 1 });
   }
-  shots.push({ name: 'empty-light', size: [380, 500], theme: 'light', refresh: false });
-  shots.push({ name: 'empty-dark', size: [380, 500], theme: 'dark', refresh: false });
+  for (const host of state.hosts) {
+    if (!state.reports[host.id]) continue;
+    const slug = host.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    shots.push({ name: `${slug}-config`, size: [1280, 900], theme: 'dark', refresh: true, host: host.id, range: '30d', view: 'Daily', config: true });
+    shots.push({ name: `${slug}-confirm-setup`, size: [1280, 800], theme: 'dark', refresh: true, host: host.id, range: '30d', view: 'Daily', config: true, confirm: 'setup' });
+  }
+  shots.push({ name: 'sessions-dark', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions' });
   return shots;
 }
 

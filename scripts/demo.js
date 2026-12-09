@@ -1,5 +1,8 @@
 // Invented data for the README images and the page tests. Every host, folder, number and session
 // here is made up; nothing on this computer is read.
+import { AGENT_ENV, CCUSAGE_VERSION, validate, wrapperText } from '../lib/config.js';
+import { updateCommand } from '../lib/scripts.js';
+
 const DAY = 86_400_000;
 
 // A small seeded generator, so every run draws the same pictures.
@@ -97,5 +100,23 @@ export function demoState(now = Date.UTC(2026, 10, 28, 10, 30)) {
     { id: 'demo-build-box', name: 'build-box', kind: 'environment', state: 'ok', message: '', skipped: [], refreshedAt: now - 2_000 },
     { id: 'ssh-demo-lab', name: 'lab-laptop', kind: 'ssh', state: 'error', message: 'lab-laptop is not connected', skipped: [], refreshedAt: now - 9_000 },
   ];
-  return { now, hosts, reports: { local, 'demo-build-box': remote } };
+  const config = (stored, detected) => ({
+    config: validate(stored), detected, agents: Object.keys(AGENT_ENV),
+    envNames: Object.values(AGENT_ENV).sort(), version: CCUSAGE_VERSION,
+  });
+  const configs = {
+    local: { host: 'local', ...config({ tz: 'Europe/Lisbon', skip: ['antigravity'] }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'], tz: 'Europe/Lisbon' }) },
+    'demo-build-box': { host: 'demo-build-box', ...config({
+      folder: '/srv/demo/harbor-lamp', tz: 'Asia/Ho_Chi_Minh',
+      env: { ANTIGRAVITY_DATA_DIR: '$HOME/.gemini/antigravity-cli', PI_AGENT_DIR: '$HOME/.pi/agent,$HOME/.omp/agent' },
+    }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp', '/srv/demo/quiet-fern'], tz: '' }) },
+  };
+  const previews = Object.fromEntries(['local', 'demo-build-box'].map((id) => {
+    const name = hosts.find((h) => h.id === id).name;
+    return [id, {
+      update: { ok: true, token: 'demo', title: `Install ccusage ${CCUSAGE_VERSION} on ${name}?`, detail: 'Runs this on that host, then ccusage --version. npm downloads the package from the npm registry.', command: updateCommand() },
+      setup: { ok: true, token: 'demo', title: `Write the ccusage wrapper on ${name}?`, detail: 'Writes ~/.local/bin/ccusage with exactly the text below, then runs it with --version. An existing file there that ccusage-watch did not write is left alone.', command: wrapperText(configs[id].config) },
+    }];
+  }));
+  return { now, hosts, reports: { local, 'demo-build-box': remote }, configs, previews };
 }
