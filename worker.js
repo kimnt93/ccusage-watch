@@ -1,16 +1,28 @@
-// The plugin's worker. It runs ccusage only when a panel asks for a refresh.
+// The plugin's worker. It runs ccusage only when a panel asks for a refresh, and changes a host
+// only for an Update or Set up the person confirmed.
 import './lib/lean.js';
 import { createService } from './lib/service.js';
 
 let service = null;
 
+// The plugin's own store on the Orca host (storage:own). Only per-host Config lives there.
+const storeOf = (orca) => ({
+  get: async (key) => (await orca.host.call('storage.get', { key }))?.value ?? null,
+  set: async (key, value) => { await orca.host.call('storage.set', { key, value }); },
+});
+
 export default function activate(orca) {
-  const get = () => (service ??= createService());
-  orca.panels.handle('refresh', ({ host } = {}) => get().refresh({ host: String(host ?? 'all') }));
-  orca.panels.handle('status', () => service?.status() ?? { job: null, running: false });
-  orca.panels.handle('take', ({ job, host, part } = {}) => service?.take({
+  const get = () => (service ??= createService({ storage: storeOf(orca) }));
+  const handle = (name, fn) => orca.panels.handle(name, (input = {}) => fn(input ?? {}));
+  handle('refresh', ({ host }) => get().refresh({ host: String(host ?? 'all') }));
+  handle('status', () => service?.status() ?? { job: null, running: false });
+  handle('take', ({ job, host, part }) => service?.take({
     job: Number(job), host: String(host), part: Number(part) || 0,
   }) ?? null);
+  handle('config.get', ({ host }) => get().configGet({ host: String(host) }));
+  handle('config.save', ({ host, config }) => get().configSave({ host: String(host), config }));
+  handle('preview', ({ kind, host }) => get().preview({ kind: String(kind), host: String(host) }));
+  handle('run', ({ token }) => get().run({ token: String(token) }));
 }
 
 export function deactivate() {
