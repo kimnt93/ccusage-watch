@@ -96,6 +96,7 @@ p { margin: 0; }
 .error { color: var(--destructive); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.more { align-self: center; margin-top: 8px; }
+.btn.small { height: 22px; padding: 0 8px; font-size: 11.5px; }
 .ico { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -488,7 +489,7 @@ function stackByHost(entries, view, range, today) {
 return { zero, weekOf, monthOf, periodLabel, inRange, groupDays, sumRows, topModel, modelsByUse, mergeReports, sessionsInRange, sortSessions, folderName, stackByHost };
 })();
 const $app = (() => {
-// The dashboard. It runs nothing on a host until Refresh, Update or Set up is pressed, and keeps
+// The dashboard. It runs nothing on a host until Refresh, Update, Install or Set up is pressed, and keeps
 // usage in this page's memory only. Opening Config reads the plugin's own stored settings.
 const { ago, clock, compact, full, h, localDate, money, s } = $dom;
 const {
@@ -517,6 +518,7 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
     hosts: new Map(),
     reports: new Map(),
     job: null,
+    kind: 'load',
     running: false,
     lastLoaded: null,
     warning: '',
@@ -549,9 +551,10 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
   async function absorb(status) {
     if (!status?.job) return;
     state.job = status.job;
+    state.kind = status.kind ?? state.kind;
     state.running = status.running;
     if (status.known?.length) state.known = status.known;
-    if (status.kind && status.kind !== 'load') {
+    if (status.kind === 'update' || status.kind === 'setup') {
       state.write = { kind: status.kind, ...(status.hosts?.[0] ?? {}), running: status.running };
       return;
     }
@@ -609,6 +612,7 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
   function refresh() {
     if (state.running) return;
     state.running = true;
+    state.kind = 'load';
     state.failed = false;
     state.write = null;
     render();
@@ -649,17 +653,18 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
     render();
   }
 
-  async function askToRun(kind) {
+  async function askToRun(kind, host = state.host) {
     if (state.running) return;
-    const answer = await ask('preview', { kind, host: state.host });
+    const answer = await ask('preview', { kind, host });
     if (answer?.ok) state.confirm = answer;
     else state.configNote = answer?.error ?? 'Not available.';
     render();
   }
 
   function confirmRun() {
-    const { token } = state.confirm;
+    const { token, kind } = state.confirm;
     state.confirm = null;
+    state.kind = kind;
     state.running = true;
     state.write = null;
     render();
@@ -676,7 +681,7 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
 
   function header() {
     const failed = state.failed && !state.running;
-    const writing = state.running && state.write !== null;
+    const writing = state.running && state.kind !== 'load';
     const button = h('button', {
       type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
       'aria-busy': state.running ? 'true' : null,
@@ -736,13 +741,19 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
       state.warning ? h('li', { class: 'host', 'data-state': 'error' }, h('span', { class: 'dot' }),
         h('span', { text: state.warning })) : null,
       ...rows.map((host) => {
+        const installing = state.running && state.kind === 'install' && host.job === state.job && !host.note;
         const text = host.state === 'ok' ? `loaded ${clock(host.refreshedAt)}`
           : host.state === 'error' ? host.message
-            : 'refreshing…';
+            : installing ? 'installing ccusage…' : 'refreshing…';
         return h('li', { class: 'host', 'data-state': host.state },
           h('span', { class: state.reports.has(host.id) ? `dot ${tone(host.name)}` : 'dot', 'aria-hidden': 'true' }),
           h('span', { class: 'name', text: host.name }),
           h('span', { class: 'muted', text }),
+          host.state === 'error' && host.installable ? h('button', {
+            type: 'button', class: 'btn small', disabled: state.running, text: 'Install ccusage',
+            onClick: () => askToRun('install', host.id),
+          }) : null,
+          host.note ? h('span', { class: 'badge', text: host.note }) : null,
           ...(host.skipped ?? []).map((skip) => h('span', {
             class: 'badge warn', text: `${skip.agent}: ${skip.reason}, not counted`,
           })));
@@ -977,6 +988,11 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
   }
 
   function empty() {
+    if (state.running && state.kind === 'install') {
+      return h('section', { class: 'card empty-state' },
+        h('p', { text: 'Installing ccusage…' }),
+        h('p', { class: 'muted', text: 'The host is loaded once the install ends.' }));
+    }
     if (state.running && !state.write) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Running ccusage…' }),

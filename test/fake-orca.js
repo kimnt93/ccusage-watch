@@ -29,7 +29,7 @@ function run(command) {
   let output;
   try {
     output = execFileSync('/bin/bash', ['-c', script], {
-      env: { PATH: process.env.FAKE_HOST_PATH, HOME: process.env.FAKE_HOME, FAKE_LOG: log ?? '', FAKE_NPM: process.env.FAKE_NPM ?? '', FAKE_CCUSAGE: process.env.FAKE_CCUSAGE ?? '' },
+      env: { PATH: process.env.FAKE_HOST_PATH, HOME: process.env.FAKE_HOME, FAKE_LOG: log ?? '', FAKE_NPM: process.env.FAKE_NPM ?? '', FAKE_NPM_BIN: process.env.FAKE_NPM_BIN ?? '', FAKE_CCUSAGE: process.env.FAKE_CCUSAGE ?? '' },
       encoding: 'utf8',
     });
   } catch (error) {

@@ -3,7 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, statSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, statSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,13 +21,15 @@ function scratch(t) {
   return dir;
 }
 
-async function worker(t, env = {}) {
+// tools: what the fake remote host has on its PATH besides /usr/bin and /bin.
+async function worker(t, env = {}, tools = ['ccusage', 'npm', 'node']) {
   const dir = scratch(t);
   const log = join(dir, 'calls.jsonl');
   const host = join(dir, 'host-bin');
   mkdirSync(host);
-  fakeBin(host, 'ccusage', 'fake-ccusage.js');
-  fakeBin(host, 'npm', 'fake-npm.js');
+  if (tools.includes('ccusage')) fakeBin(host, 'ccusage', 'fake-ccusage.js');
+  if (tools.includes('npm')) fakeBin(host, 'npm', 'fake-npm.js');
+  if (tools.includes('node')) symlinkSync(process.execPath, join(host, 'node'));
   const home = join(dir, 'home');
   mkdirSync(home);
   Object.assign(process.env, {
@@ -37,6 +41,7 @@ async function worker(t, env = {}) {
     FAKE_STATE: join(dir, 'terminal.txt'),
     FAKE_HOST_PATH: `${host}:/usr/bin:/bin`,
     FAKE_HOME: home,
+    FAKE_NPM_BIN: host,
     ...env,
   });
   const module = await import(`../worker.js?${Math.random()}`);
@@ -150,7 +155,7 @@ test('a hung local ccusage is killed at the timeout', async (t) => {
 });
 
 test('a host with no ccusage, or with no project, says so plainly', async (t) => {
-  const missing = await worker(t, { FAKE_HOST_PATH: '/usr/bin:/bin' });
+  const missing = await worker(t, {}, ['npm', 'node']);
   missing.handlers.refresh({ host: 'env-farm' });
   const one = await missing.done();
   assert.equal(hostOf(one, 'env-farm').message, 'ccusage not installed on farm');
@@ -206,8 +211,8 @@ test('every answer to a panel stays under 1 MiB', async (t) => {
   assert.ok(Buffer.byteLength(JSON.stringify(part)) < 1_000_000);
 });
 
-async function refreshed(t, env) {
-  const w = await worker(t, env);
+async function refreshed(t, env, tools) {
+  const w = await worker(t, env, tools);
   w.handlers.refresh({ host: 'all' });
   await w.done();
   return w;
@@ -248,6 +253,75 @@ test('Update says plainly when npm is missing', async (t) => {
   const bare = await refreshed(t, { FAKE_HOST_PATH: '/usr/bin:/bin' });
   bare.handlers.run({ token: (await bare.handlers.preview({ kind: 'update', host: 'env-farm' })).token });
   assert.equal(hostOf(await bare.done(), 'env-farm').message, 'npm not found on farm; nothing was installed');
+});
+
+// The fake host's PATH ends in /usr/bin:/bin; a real npm or node there would hide a missing one.
+const systemHas = (tool) => ['/usr/bin', '/bin'].some((dir) => existsSync(join(dir, tool)));
+
+test('Install is offered only where ccusage is missing and npm and node are there', async (t) => {
+  const { handlers, done } = await worker(t, {}, ['npm', 'node']);
+  handlers.refresh({ host: 'all' });
+  const status = await done();
+  assert.equal(hostOf(status, 'env-farm').installable, true);
+  assert.equal(hostOf(status, 'local').installable, false, 'loaded fine');
+  assert.equal(hostOf(status, 'ssh-1-demo').message, 'cold-box is not connected');
+  assert.equal(hostOf(status, 'ssh-1-demo').installable, false, 'offline is not "not installed"');
+
+  const empty = await worker(t, { FAKE_REMOTE: 'noproject' }, ['npm', 'node']);
+  empty.handlers.refresh({ host: 'env-farm' });
+  const none = hostOf(await empty.done(), 'env-farm');
+  assert.equal(none.message, 'no project on farm to start a terminal in');
+  assert.equal(none.installable, false);
+});
+
+test('Install is not offered when the host has no npm or no node, and the row says which', async (t) => {
+  if (systemHas('npm') || systemHas('node')) return t.skip('this machine has npm or node in /usr/bin or /bin');
+  for (const [tools, lacks] of [[[], 'npm and node'], [['node'], 'npm'], [['npm'], 'node']]) {
+    const w = await worker(t, {}, tools);
+    w.handlers.refresh({ host: 'env-farm' });
+    const farm = hostOf(await w.done(), 'env-farm');
+    assert.equal(farm.message, `ccusage not installed on farm; ${lacks} not found there, so it cannot be installed from here`);
+    assert.equal(farm.installable, false);
+    w.module.deactivate();
+  }
+});
+
+test('Install runs the confirmed npm install once, shows the version and loads that host once', async (t) => {
+  const { handlers, calls, done, take } = await refreshed(t, {}, ['npm', 'node']);
+  assert.deepEqual(handlers.run({ token: 'made-up' }), { refused: 'not_confirmed' });
+  const preview = await handlers.preview({ kind: 'install', host: 'env-farm' });
+  assert.equal(preview.title, 'Install ccusage 20.0.49 on farm?');
+  assert.equal(preview.command, "npm install -g 'ccusage@20.0.49'");
+  assert.match(preview.detail, /then loads farm's usage once/);
+  assert.deepEqual(npmCalls(calls()), [], 'nothing ran before the confirmation');
+  const loadsBefore = calls().filter((c) => c.tool === 'ccusage' && c.argv[0] === 'daily').length;
+
+  const started = handlers.run({ token: preview.token });
+  assert.equal(started.kind, 'install');
+  assert.equal(handlers.refresh({ host: 'all' }).refused, 'busy', 'one job at a time');
+  const status = await done();
+  assert.equal(status.kind, 'install');
+  assert.equal(status.hosts.length, 1);
+  const farm = hostOf(status, 'env-farm');
+  assert.equal(farm.state, 'ok');
+  assert.equal(farm.note, 'ccusage 20.0.49 installed on farm; ccusage --version says: ccusage 20.0.49');
+  assert.equal(take(status, 'env-farm').sessionCount, ccusageOutput().session.length);
+  assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['install', '-g', 'ccusage@20.0.49']]);
+  assert.equal(calls().filter((c) => c.tool === 'ccusage' && c.argv[0] === 'daily').length, loadsBefore + 1, 'loaded once');
+  assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
+  assert.deepEqual(handlers.run({ token: preview.token }), { refused: 'not_confirmed' }, 'a token works once');
+  assert.equal(npmCalls(calls()).length, 1);
+});
+
+test('a failed Install says so and loads nothing', async (t) => {
+  const { handlers, calls, done } = await refreshed(t, { FAKE_NPM: 'fail' }, ['npm', 'node']);
+  const loadsBefore = calls().filter((c) => c.tool === 'ccusage').length;
+  handlers.run({ token: (await handlers.preview({ kind: 'install', host: 'env-farm' })).token });
+  const farm = hostOf(await done(), 'env-farm');
+  assert.equal(farm.state, 'error');
+  assert.equal(farm.message, 'npm install failed on farm: npm error 404 Not Found - demo');
+  assert.equal(farm.note, '');
+  assert.equal(calls().filter((c) => c.tool === 'ccusage').length, loadsBefore);
 });
 
 test('Update and Set up are refused while a refresh runs, and a refresh while they run', async (t) => {
@@ -445,4 +519,68 @@ addEventListener('load', () => {
   assert.equal(data('runs'), '0', 'nothing runs before Confirm');
   assert.equal(data('closed'), 'true');
   assert.equal(data('pwned'), 'false');
+});
+
+test('a host without ccusage gets an Install button on its row; an offline host does not', async (t) => {
+  const chrome = findChrome();
+  if (!chrome) return t.skip('no headless Chrome');
+  const hosts = [
+    { id: 'env-farm', name: 'farm', kind: 'environment', state: 'error', message: 'ccusage not installed on farm', installable: true, skipped: [], parts: 0, refreshedAt: 1 },
+    { id: 'ssh-1-demo', name: 'cold-box', kind: 'ssh', state: 'error', message: 'cold-box is not connected', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
+    { id: 'env-bare', name: 'bare', kind: 'environment', state: 'error', message: 'ccusage not installed on bare; npm not found there, so it cannot be installed from here', installable: false, skipped: [], parts: 0, refreshedAt: 1 },
+  ];
+  const status = { job: 1, kind: 'load', running: false, startedAt: 1, finishedAt: 2, known: hosts.map(({ id, name, kind }) => ({ id, name, kind })), hosts };
+  const preview = { ok: true, token: 't1', kind: 'install', host: 'env-farm', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', command: "npm install -g 'ccusage@20.0.49'" };
+  const installing = { job: 2, kind: 'install', running: true, startedAt: 3, finishedAt: null, known: status.known, hosts: [{ ...hosts[0], state: 'running', message: '', installable: false }] };
+  const answers = JSON.stringify({ status, preview, installing });
+  const bridge = `<script>
+const { status, preview, installing } = ${answers};
+const calls = [];
+let now = status;
+window.orca = { plugin: { request: async (name, input) => {
+  calls.push([name, input]);
+  if (name === 'preview') return preview;
+  if (name === 'run') { now = installing; return installing; }
+  return now;
+} } };
+const mark = (k, v) => { document.body.dataset[k] = String(v); };
+const rowOf = (name) => [...document.querySelectorAll('.host')].find((li) => li.querySelector('.name')?.textContent === name);
+const install = (name) => rowOf(name)?.querySelector('button');
+addEventListener('load', () => {
+  document.querySelector('.btn.primary').click();
+  setTimeout(() => {
+    mark('farm', install('farm')?.textContent ?? 'none');
+    mark('cold', install('cold-box')?.textContent ?? 'none');
+    mark('bare', install('bare')?.textContent ?? 'none');
+    install('farm').click();
+  }, 300);
+  setTimeout(() => {
+    mark('dialog', document.querySelector('.dialog .dtitle')?.textContent ?? 'none');
+    mark('code', document.querySelector('.dialog pre')?.textContent ?? 'none');
+    mark('asked', JSON.stringify(calls.find(([n]) => n === 'preview')?.[1]));
+    mark('early', calls.filter(([n]) => n === 'run').length);
+    [...document.querySelectorAll('.dialog button')].find((b) => b.textContent === 'Confirm').click();
+  }, 600);
+  setTimeout(() => {
+    mark('run', JSON.stringify(calls.find(([n]) => n === 'run')?.[1]));
+    mark('row', rowOf('farm')?.textContent ?? 'none');
+    mark('refresh', String(document.querySelector('.btn.primary').disabled));
+  }, 900);
+});
+</script>`;
+  const dir = scratch(t);
+  const file = join(dir, 'page.html');
+  writeFileSync(file, page().replace('<head>', `<head>\n${bridge}`));
+  const dom = execFileSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=3000', '--dump-dom', `file://${file}`], { encoding: 'utf8', timeout: 60_000 });
+  const data = (k) => dom.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
+  assert.equal(data('farm'), 'Install ccusage');
+  assert.equal(data('cold'), 'none', 'offline: no button');
+  assert.equal(data('bare'), 'none', 'no npm: no button');
+  assert.equal(data('dialog'), 'Install ccusage 20.0.49 on farm?');
+  assert.equal(data('code'), "npm install -g 'ccusage@20.0.49'");
+  assert.equal(data('asked'), '{&quot;kind&quot;:&quot;install&quot;,&quot;host&quot;:&quot;env-farm&quot;}');
+  assert.equal(data('early'), '0', 'nothing runs before Confirm');
+  assert.equal(data('run'), '{&quot;token&quot;:&quot;t1&quot;}');
+  assert.match(data('row'), /installing ccusage…/);
+  assert.equal(data('refresh'), 'true', 'Refresh is disabled while the install runs');
 });
