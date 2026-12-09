@@ -38,19 +38,19 @@ async function realState() {
     if (host.state !== 'ok') continue;
     let text = '';
     for (let part = 0; part < host.parts; part += 1) {
-      text += service.take({ job: status.job, host: host.id, part }).text;
+      text += service.take({ job: status.job, host: host.key, part }).text;
     }
-    reports[host.id] = JSON.parse(text);
+    reports[host.key] = JSON.parse(text);
   }
   // Config and the confirmation text are read only: a preview writes nothing and its token is
   // dropped with the service.
   const configs = {};
   const previews = {};
   for (const host of status.hosts) {
-    configs[host.id] = await service.configGet({ host: host.id });
-    previews[host.id] = {
-      update: await service.preview({ kind: 'update', host: host.id }),
-      install: await service.preview({ kind: 'install', host: host.id }),
+    configs[host.key] = await service.configGet({ host: host.key });
+    previews[host.key] = {
+      update: await service.preview({ kind: 'update', host: host.key }),
+      install: await service.preview({ kind: 'install', host: host.key }),
     };
   }
   service.close();
@@ -65,16 +65,18 @@ function stub(state, shot) {
   const { state, shot } = ${data};
   if (state.now) { const at = state.now; Date.now = () => at; }
   document.documentElement.className = shot.theme;
-  const ERRORS = { local: 'this machine did not answer in time (600 s)', 'demo-build-box': 'ccusage not installed on build-box', 'ssh-demo-lab': 'lab-laptop is not connected' };
+  const ERRORS = { 'local:local': 'studio-mac did not answer in time (180 s)', 'environment:demo-build-box': 'ccusage not installed on build-box', 'environment:demo-lab': 'no project on lab-server to start a terminal in' };
   const listed = shot.missing && state.missing ? [...state.hosts, state.missing] : state.hosts;
   const hosts = listed.map((h) => {
-    if (shot.mode === 'loading') return { ...h, state: 'running', message: '', skipped: [], parts: 0, refreshedAt: null };
-    if (shot.mode === 'error') return { ...h, state: 'error', message: ERRORS[h.id] ?? h.message, skipped: [], parts: 0 };
-    return { ...h, parts: state.reports[h.id] ? 1 : 0 };
+    if (shot.mode === 'loading') return { ...h, state: 'running', message: '', skipped: [], parts: 0, startedAt: Date.now() - 4000, refreshedAt: null };
+    // Partial: this machine is in, one server still loads, another has failed.
+    if (shot.mode === 'partial' && h.state === 'ok' && h.kind !== 'local') return { ...h, state: 'running', parts: 0, startedAt: Date.now() - 12000, refreshedAt: null };
+    if (shot.mode === 'error') return { ...h, state: 'error', message: ERRORS[h.key] ?? h.message, skipped: [], parts: 0 };
+    return { ...h, parts: state.reports[h.key] ? 1 : 0 };
   });
-  const running = shot.mode === 'loading';
-  const status = { job: 1, running, startedAt: Date.now() - 5000, finishedAt: running ? null : Date.now() - 1000,
-    known: hosts.map(({ id, name, kind }) => ({ id, name, kind })), warning: '', hosts };
+  const running = shot.mode === 'loading' || shot.mode === 'partial';
+  const status = { job: 1, kind: 'load', running, timeoutMs: 180000, startedAt: Date.now() - 5000, finishedAt: running ? null : Date.now() - 1000,
+    known: hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind })), warning: '', hosts };
   window.orca = { plugin: { request: async (name, input) => {
     if (name === 'refresh' || name === 'status') return status;
     if (name === 'take') return { part: 0, parts: 1, text: JSON.stringify(state.reports[input.host]) };
@@ -153,8 +155,9 @@ const DEMO_SHOTS = [
   { name: 'models', size: [1280, 900], theme: 'dark', refresh: true, host: 'all', range: '90d', view: 'Weekly', by: 'model', hover: 11 },
   { name: 'sessions', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions', sort: ['Cost'] },
   { name: 'light', size: [1280, 900], theme: 'light', refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 9 },
-  { name: 'config', size: [1280, 800], theme: 'dark', refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', config: true },
+  { name: 'config', size: [1280, 800], theme: 'dark', refresh: true, host: 'environment:demo-build-box', range: '30d', view: 'Daily', config: true },
   { name: 'install', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true },
+  { name: 'loading', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', mode: 'partial' },
   { name: 'confirm', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true, install: true },
 ];
 
@@ -172,9 +175,9 @@ function designShots() {
         shots.push({ name: `${theme}-chart-${by}-${metric}`, size: [1280, 900], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', by, metric, hover: 24 });
       }
     }
-    shots.push({ name: `${theme}-chart-one-host`, size: [1280, 900], theme, refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', hover: 24 });
-    shots.push({ name: `${theme}-config`, size: [1280, 900], theme, refresh: true, host: 'local', range: '30d', view: 'Daily', config: true });
-    shots.push({ name: `${theme}-confirm-update`, size: [1280, 800], theme, refresh: true, host: 'demo-build-box', view: 'Daily', config: true, confirm: 'update' });
+    shots.push({ name: `${theme}-chart-one-host`, size: [1280, 900], theme, refresh: true, host: 'environment:demo-build-box', range: '30d', view: 'Daily', hover: 24 });
+    shots.push({ name: `${theme}-config`, size: [1280, 900], theme, refresh: true, host: 'local:local', range: '30d', view: 'Daily', config: true });
+    shots.push({ name: `${theme}-confirm-update`, size: [1280, 800], theme, refresh: true, host: 'environment:demo-build-box', view: 'Daily', config: true, confirm: 'update' });
     shots.push({ name: `${theme}-install-row`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true });
     shots.push({ name: `${theme}-install-confirm`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true, install: true });
     shots.push({ name: `${theme}-offline-on`, size: [1280, 400], theme, refresh: false, offline: true });
@@ -192,9 +195,9 @@ function realShots(state) {
     shots.push({ name: `all-${theme}-monthly-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 99, metric: 'tokens', by: 'model' });
   }
   for (const host of state.hosts) {
-    if (!state.reports[host.id]) continue;
+    if (!state.reports[host.key]) continue;
     const slug = host.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
-    shots.push({ name: `${slug}-config`, size: [1280, 900], theme: 'dark', refresh: true, host: host.id, range: '30d', view: 'Daily', config: true });
+    shots.push({ name: `${slug}-config`, size: [1280, 900], theme: 'dark', refresh: true, host: host.key, range: '30d', view: 'Daily', config: true });
   }
   shots.push({ name: 'sessions-dark', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions' });
   return shots;

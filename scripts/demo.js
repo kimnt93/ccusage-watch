@@ -22,7 +22,7 @@ const dateOf = (ms) => {
 
 // agent, model, share of tokens, price per million tokens
 const MIX = {
-  'this machine': [
+  'studio-mac': [
     ['claude', 'claude-sonnet-4-5', 0.55, 0.9],
     ['claude', 'claude-haiku-4-5', 0.15, 0.25],
     ['codex', 'gpt-5-codex', 0.2, 0.6],
@@ -106,27 +106,27 @@ function report(name, { days, scale, seed, today }) {
 // What the worker's status and take answers would be after a refresh of every host.
 export function demoState(now = Date.UTC(2026, 10, 28, 10, 30)) {
   const today = now - (now % DAY);
-  const local = report('this machine', { days: 150, scale: 9e7, seed: 7, today });
+  const local = report('studio-mac', { days: 150, scale: 9e7, seed: 7, today });
   local.skipped = [{ agent: 'Antigravity', reason: 'database locked' }];
   const remote = report('build-box', { days: 60, scale: 3e7, seed: 11, today });
   const hosts = [
-    { id: 'local', name: 'this machine', kind: 'local', state: 'ok', message: '', skipped: local.skipped, refreshedAt: now - 4_000 },
-    { id: 'demo-build-box', name: 'build-box', kind: 'environment', state: 'ok', message: '', skipped: [], refreshedAt: now - 2_000 },
-    { id: 'ssh-demo-lab', name: 'lab-laptop', kind: 'ssh', state: 'error', message: 'lab-laptop is not connected', skipped: [], refreshedAt: now - 9_000 },
+    { key: 'local:local', id: 'local', name: 'studio-mac', kind: 'local', state: 'ok', message: '', skipped: local.skipped, refreshedAt: now - 4_000 },
+    { key: 'environment:demo-build-box', id: 'demo-build-box', name: 'build-box', kind: 'environment', state: 'ok', message: '', skipped: [], refreshedAt: now - 2_000 },
+    { key: 'environment:demo-lab', id: 'demo-lab', name: 'lab-server', kind: 'environment', state: 'error', message: 'lab-server did not answer in time (180 s)', skipped: [], refreshedAt: now - 9_000 },
   ];
   // Shown only in the Install images: a paired server with npm and node but no ccusage.
-  const missing = { id: 'demo-spare-box', name: 'spare-box', kind: 'environment', state: 'error', message: 'ccusage not installed on spare-box', installable: true, skipped: [], refreshedAt: now - 3_000 };
+  const missing = { key: 'environment:demo-spare-box', id: 'demo-spare-box', name: 'spare-box', kind: 'environment', state: 'error', message: 'ccusage not installed on spare-box', installable: true, skipped: [], refreshedAt: now - 3_000 };
   const config = (stored, detected) => ({
     config: validate(stored), detected, agents: Object.keys(AGENT_ENV),
     version: CCUSAGE_VERSION,
   });
   const configs = {
-    local: { host: 'local', ...config({ skip: ['antigravity'] }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
-    'demo-build-box': { host: 'demo-build-box', ...config({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp', '/srv/demo/quiet-fern'] }) },
+    'local:local': { host: 'local:local', ...config({ skip: ['antigravity'] }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
+    'environment:demo-build-box': { host: 'environment:demo-build-box', ...config({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp', '/srv/demo/quiet-fern'] }) },
   };
-  const previews = Object.fromEntries([...hosts, missing].map(({ id, name }) => [id, {
+  const previews = Object.fromEntries([...hosts, missing].map(({ key, name }) => [key, {
     update: { ok: true, token: 'demo', title: `Install ccusage ${CCUSAGE_VERSION} on ${name}?`, detail: 'Runs this on that host, then ccusage --version. npm downloads the package from the npm registry.', command: updateCommand() },
     install: { ok: true, token: 'demo', title: `Install ccusage ${CCUSAGE_VERSION} on ${name}?`, detail: `Runs this on that host, then ccusage --version, then loads ${name}'s usage once. npm downloads the package from the npm registry.`, command: updateCommand() },
   }]));
-  return { now, hosts, missing, reports: { local, 'demo-build-box': remote }, configs, previews };
+  return { now, hosts, missing, reports: { 'local:local': local, 'environment:demo-build-box': remote }, configs, previews };
 }

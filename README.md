@@ -1,8 +1,8 @@
 # ccusage-watch
 
 An Orca plugin that shows [ccusage](https://github.com/ryoppippi/ccusage) token use and its cost
-estimate for every host Orca knows: this machine, SSH targets and paired servers. It reads nothing
-until you press **Refresh**.
+estimate for every Orca node: this machine and the Orca servers saved in the Orca app where the
+plugin is installed. It reads nothing until you press **Refresh**.
 
 ![ccusage-watch: totals and weekly cost bars stacked by machine, with a tooltip (demo data)](images/cover.png)
 
@@ -10,8 +10,10 @@ All images in this README are drawn from invented demo data.
 
 ## What it does
 
-- Lists the hosts from `orca host list` and, on **Refresh**, runs ccusage on each of them: on this
-  machine directly, on any other host in a short-lived Orca terminal that is always closed again.
+- Lists the Orca nodes, each once (see [Hosts](#hosts)), and, on **Refresh**, runs ccusage on each
+  of them: on this machine directly, on any other host in a short-lived Orca terminal
+  that is always closed again. Every host loads on its own, within its own time limit, and shows up
+  as soon as it is in.
 - Shows totals (input, output, cache write and cache read tokens, cost, sessions, top model), a
   per-host table when more than one host has data, one bar chart and a table per day, week (from
   Monday) or calendar month.
@@ -22,8 +24,8 @@ All images in this README are drawn from invented demo data.
 - **Sessions** opens on all hosts and all time, and sorts by any column.
 - Says which agents a number includes, which were skipped and why (a locked database, or left out
   in Config), which models have no price, and when each host was last refreshed.
-- A host that is not connected, has no ccusage, has no project to start a terminal in, or does not
-  answer in time shows a plain message, never zeros. A host without ccusage gets an
+- A host that cannot be reached, has no ccusage, has no project to start a terminal in, does not
+  answer in time or was cancelled shows a plain message, never zeros. A host without ccusage gets an
   **Install ccusage** button on its row (below).
 - **Offline**, next to Refresh, makes ccusage use its cached prices instead of fetching them.
 - Cost is ccusage's own estimate, labelled as such. It is not a bill.
@@ -35,6 +37,7 @@ All images in this README are drawn from invented demo data.
 | ![Tokens by harness, daily, with a tooltip](images/overview.png) | ![Cost by model, weekly: the top six and Other](images/models.png) |
 | ![Monthly view, light theme](images/light.png) | ![Sessions across every host](images/sessions.png) |
 | ![Install ccusage on a host that has none](images/install.png) | ![Install shows the exact command first](images/confirm.png) |
+| ![A Refresh in progress: one host in, one loading, one failed, with Cancel](images/loading.png) | |
 
 ![Per-host Config](images/config.png)
 
@@ -52,10 +55,23 @@ installed copy pinned to an older commit needs a new approval. Open the **ccusag
 chart icon), or create a `.ccusagewatch` file (**New file → ccusage-watch board**) to open it as an
 editor tab.
 
+**Install it in each Orca app you use it from (for example the Orca app on your Mac).** The plugin
+lists the nodes that Orca app knows: its own machine and the Orca servers saved in it. The Orca
+desktop app lists, shows and runs only the plugins installed in itself, and the plugin's worker runs
+on that app's machine. A plugin installed
+on a server (with `--environment <server>`) is not seen from a Mac or PC that connects to that
+server. So on a Mac that has two servers saved, install it on the Mac (`--environment local` in a
+terminal on the Mac): it then lists the Mac as this machine plus the two servers, and reads the
+servers through Orca terminals. It works on macOS and Linux.
+
 ## How to use
 
-1. Press **Refresh**. Every host loads in parallel; the button shows a spinner and is disabled until
-   all are done. Pressing it again, or from another panel, joins the running refresh.
+1. Press **Refresh**. Every host loads in parallel and on its own: a host that answers is shown at
+   once, while a slow one says how long it has run against its limit (`loading… 12 s of 180 s`). A
+   server that cannot be reached fails on its own and holds nothing up. The button shows a spinner and
+   is disabled until all are done. Pressing it again, or from another panel, joins the running
+   refresh. **Cancel** next to it stops the hosts still loading (their terminals are closed) and
+   keeps the ones already in.
 2. Pick a host (or **All hosts**), a range (7, 30, 90, 365 days or all time) and a view (Daily,
    Weekly, Monthly, Sessions). These only change the view; they run nothing.
 3. Above the chart, pick **Show** (Cost or Tokens) and **Group by** (Machine, Harness or Model).
@@ -80,6 +96,34 @@ panel, and are dropped two minutes after the refresh ends or when the plugin sto
   Model view these show as their own **not split by model** part, and every tooltip says how many such
   tokens it holds. They are never spread over the models. The same holds for usage ccusage gives no
   agent row for (**not split by harness**).
+
+## Hosts
+
+The hosts are the Orca nodes, as the Orca app lists them in its server picker:
+
+- **this machine**, named by its machine name (`orca host name`), and
+- each Orca server saved in this Orca (`orca environment list`), named as it was saved.
+
+SSH targets (`orca host list` shows them too) are not nodes: they are never listed or read.
+
+Every host has one key, its kind and id: `local:local`, or `environment:<server id>`. The display
+name is never used to tell hosts apart. Each Refresh reads the list again, and that list replaces
+the last one: a server that was removed is gone from the page with its data.
+
+A node is shown once:
+
+1. A server saved twice with the same id: one row.
+2. A server whose Orca runtime is this machine's own Orca (this machine saved as a server of
+   itself): not listed, since **this machine** already reads it; its row says the saved name
+   (`also paired as …`).
+3. Two or more servers with the same Orca runtime (one server paired more than once): one row, the
+   first listed, with the other names on it.
+4. Rows that still share a name get a number: `lab`, `lab (2)`.
+
+The runtime ids come from `orca status` (this Orca's own) and `orca environment list` (each saved
+server's). Without them rules 2 and 3 are skipped.
+
+Config is kept by host key. A Config saved by version 1.1.0 (kept by the bare id) is still read.
 
 ## Offline
 
@@ -119,7 +163,7 @@ it is stored and again before each use, and refused otherwise:
 `..`, quotes, `$`, backticks, `;`, `|`, `&`, `<`, `>`, `\`, newlines and a leading `-` are all
 refused. Values are then written into the host script inside single quotes (`'` itself can never pass
 the check). The script reaches the terminal base64-encoded, so the terminal only ever sees
-`echo <base64> | base64 -d | bash`.
+`echo <base64> | base64 --decode | bash`.
 
 ## Install and Update ccusage
 
@@ -128,7 +172,7 @@ refresh or other change runs, and never run on their own. The worker refuses the
 single-use confirmation from that dialog, and runs one job at a time.
 
 - **Install ccusage** is on the row of a host where the last Refresh found no ccusage. It is not
-  shown for a host that is not connected, has no project folder, or did not answer. If the host has
+  shown for a host that cannot be reached, has no project folder, or did not answer. If the host has
   no `npm` or no `node`, the row says so and shows no button. It asks
   *Install ccusage 20.0.49 on &lt;host&gt;?*, runs `npm install -g 'ccusage@20.0.49'` and
   `ccusage --version` on that host, keeps the version line on the row, then loads that host once.
@@ -156,18 +200,25 @@ ccusage daily --json --sections daily,session --by-agent --offline  # Offline ti
 ```
 
 started directly (no shell), with the worker's environment plus `CCUSAGE_MODE=local` and any
-"left out" agent variables. `CCUSAGE_MODE=local` is for a local ccusage wrapper that would otherwise
+"left out" agent variables. ccusage is looked for on the worker's PATH, then in `~/.local/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`; its PATH starts with ccusage's own
+folder and those places, since a macOS app starts plugins with a short PATH and an npm-installed
+ccusage needs `node`. `CCUSAGE_MODE=local` is for a local ccusage wrapper that would otherwise
 `docker exec` into a container: it makes such a wrapper run ccusage on this machine, where the
 plugin's skip variables and its timeout reach it. Real ccusage ignores it. If one agent's database is
 locked, the plugin waits 3 s, tries once more, then runs again with only that agent left out and
 shows it as skipped.
 
-**Orca commands** the worker runs (the CLI found as `orca-ide` on PATH or in `/opt/Orca`):
+**Orca commands** the worker runs. The CLI is `orca-ide` on Linux (on PATH or in `/opt/Orca`;
+`/usr/bin/orca` is the GNOME screen reader and is never used), and `orca` on macOS (in the app
+bundle, on PATH, in `/usr/local/bin` or `~/.local/bin`).
 
 ```sh
-orca host list --json
+orca environment list --json   # the saved Orca servers: the nodes besides this machine
+orca status --json             # this Orca's runtime id, to show a node once
+orca host name --json          # this machine's name
 orca worktree ps --limit 300 --environment <env> --json
-orca terminal create --environment <env> --worktree id:<worktree> --title ccusage-watch --command "echo <base64> | base64 -d | bash" --json
+orca terminal create --environment <env> --worktree id:<worktree> --title ccusage-watch --command "echo <base64> | base64 --decode | bash" --json
 orca terminal read --terminal <handle> --cursor <n> --limit 4000 --environment <env> --json
 orca terminal close --terminal <handle> --environment <env> --json
 orca terminal list --worktree id:<worktree> --environment <env> --json   # only if a create failed, to close a stray ccusage-watch terminal
@@ -180,29 +231,37 @@ Refresh (Offline adds ` --offline` after `--by-agent`):
 
 ```sh
 set -o pipefail
+pace() { n=0; while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; n=$((n + 1)); if [ $((n % 25)) -eq 0 ]; then sleep 1; fi; done; }
 echo CW_BEGIN
 cc='ccusage'
 if ! command -v "$cc" >/dev/null 2>&1; then echo CW_NO_CCUSAGE
   command -v npm >/dev/null 2>&1 || echo CW_NO_NPM
   command -v node >/dev/null 2>&1 || echo CW_NO_NODE
+  echo CW_EXIT_127
 else
-  { err=$( { "$cc" daily --json --sections daily,session --by-agent | gzip -c | base64 >&3; } 2>&1 ); code=$?; } 3>&1
+  { err=$( { "$cc" daily --json --sections daily,session --by-agent | gzip -c | base64 | tr -d '\n' | fold -w 2000 | pace >&3; } 2>&1 ); code=$?; } 3>&1
   if [ -n "$err" ]; then printf '%s\n' "$err" | head -c 2000 | sed 's/^/CW_ERR /'; fi
   echo "CW_EXIT_$code"
 fi
 echo CW_END
 ```
 
+Orca keeps only the last 2000 lines, or about 256 KiB, of a terminal, and a long history can be
+several hundred KB even compressed. So the payload goes out in lines of 2000 characters, 25 lines
+(50 KB) at a time with a one-second pause, which the worker reads before they are dropped. The exit
+line is always the last before `CW_END`, and a result is read once either has arrived: some shells
+(seen with fish) never show the script's last line.
+
 Install and Update ccusage (after confirmation):
 
 ```sh
 echo CW_BEGIN
 cc='ccusage'
-if ! command -v npm >/dev/null 2>&1; then echo CW_NO_NPM; else
+if ! command -v npm >/dev/null 2>&1; then echo CW_NO_NPM; echo CW_EXIT_127; else
   out=$(npm install -g 'ccusage@20.0.49' 2>&1); code=$?
   printf '%s\n' "$out" | tail -n 15 | sed 's/^/CW_LOG /'
-  echo "CW_EXIT_$code"
   echo "CW_VERSION $("$cc" --version 2>&1 | head -n 1)"
+  echo "CW_EXIT_$code"
 fi
 echo CW_END
 ```
@@ -224,10 +283,16 @@ that. Install and Update make npm download ccusage from the npm registry on that
 ## Limits
 
 - At most 20,000 sessions per host are kept (the newest).
-- A host gets 10 minutes per Refresh, Install or Update; after that the terminal is closed and the
-  host shows "did not answer in time".
+- A host gets 3 minutes per Refresh, counted from its first orca call and covering every step
+  (listing its workspaces, opening the terminal, ccusage, a retry after a locked database). After
+  that its terminal is closed and the row says "did not answer in time (180 s)". Each orca call gets
+  at most 20 s. The hosts run side by side, so a whole Refresh ends within about 3 minutes and 20 s
+  (the host list, then the slowest host), however many hosts there are; **Cancel** ends it sooner.
+- Install and Update get 10 minutes, since npm can be slow; they cannot be cancelled.
 - The chart shows the latest 31 periods of the chosen range; the tables show all of them.
-- Remote output passes through terminal text, so a host needs `bash`, `base64` and `gzip`.
+- Remote output passes through terminal text, so a host needs `bash`, `base64`, `gzip`, `tr` and
+  `fold`. It is sent at 50 KB a second: a host whose compressed history is 400 KB takes about 8 s
+  longer than ccusage itself.
 - Older ccusage versions fail a whole run on a locked Antigravity database; the plugin retries
   without that agent. ccusage 20.0.49 and later skip it themselves with a warning, which the panel
   shows.
