@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ccusage-watch</title>
+  <link rel="icon" href="data:,">
+<style>
+/* Colours, radius and fonts are Orca's frame variables, so the page follows Orca's theme. The
+   fallbacks are Orca's own default light and dark values, used only outside Orca. */
+:root {
+  --bg: var(--orca-background, #fff);
+  --fg: var(--orca-foreground, #0a0a0a);
+  --card: var(--orca-card, #fff);
+  --card-fg: var(--orca-card-foreground, #0a0a0a);
+  --primary: var(--orca-primary, #171717);
+  --primary-fg: var(--orca-primary-foreground, #fafafa);
+  --secondary: var(--orca-secondary, #f5f5f5);
+  --secondary-fg: var(--orca-secondary-foreground, #171717);
+  --muted: var(--orca-muted, #f5f5f5);
+  --muted-fg: var(--orca-muted-foreground, #696969);
+  --accent: var(--orca-accent, #f5f5f5);
+  --accent-fg: var(--orca-accent-foreground, #171717);
+  --destructive: var(--orca-destructive, #e40014);
+  --border: var(--orca-border, #e5e5e5);
+  --input: var(--orca-input, #e5e5e5);
+  --ring: var(--orca-ring, #a1a1a1);
+  --radius: var(--orca-radius, .625rem);
+  --sans: var(--orca-font-sans, "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --mono: var(--orca-font-mono, "SF Mono", SFMono-Regular, ui-monospace, "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace);
+  color-scheme: light;
+}
+:root.dark {
+  --bg: var(--orca-background, #0a0a0a);
+  --fg: var(--orca-foreground, #f0f0f0);
+  --card: var(--orca-card, #171717);
+  --card-fg: var(--orca-card-foreground, #f0f0f0);
+  --primary: var(--orca-primary, #e5e5e5);
+  --primary-fg: var(--orca-primary-foreground, #171717);
+  --secondary: var(--orca-secondary, #262626);
+  --secondary-fg: var(--orca-secondary-foreground, #f0f0f0);
+  --muted: var(--orca-muted, #262626);
+  --muted-fg: var(--orca-muted-foreground, #acacac);
+  --accent: var(--orca-accent, #404040);
+  --accent-fg: var(--orca-accent-foreground, #f0f0f0);
+  --destructive: var(--orca-destructive, #ff6568);
+  --border: var(--orca-border, #ffffff12);
+  --input: var(--orca-input, #ffffff26);
+  --ring: var(--orca-ring, #737373);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+main { display: flex; flex-direction: column; gap: 10px; padding: 12px; max-width: 1200px; }
+h1, h2 { margin: 0; font-weight: 600; }
+h1 { font-size: 14px; }
+h2 { font-size: 12px; color: var(--muted-fg); font-weight: 500; margin-bottom: 6px; }
+p { margin: 0; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+.muted { color: var(--muted-fg); }
+.small { font-size: 11.5px; }
+.nowrap { white-space: nowrap; }
+.wide { display: none; }
+.label { color: var(--muted-fg); font-size: 12px; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.title .muted { font-size: 12px; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 10px;
+  font: 500 12.5px var(--sans);
+  color: var(--secondary-fg); background: var(--secondary);
+  border: 1px solid transparent; border-radius: calc(var(--radius) - 2px);
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
+.btn.primary { color: var(--primary-fg); background: var(--primary); }
+.btn.primary:hover:not(:disabled) { color: var(--primary-fg); background: var(--primary); opacity: .9; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.more { align-self: center; margin-top: 8px; }
+.ico { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 120px; }
+select {
+  height: 28px; padding: 0 8px; min-width: 0;
+  font: 12.5px var(--sans); color: var(--fg); background: transparent;
+  border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px);
+}
+select option { background: var(--card); color: var(--card-fg); }
+.tabs {
+  display: inline-flex; padding: 3px; gap: 2px; flex: 1 1 100%;
+  background: var(--muted); border-radius: var(--radius);
+}
+.tabs button {
+  flex: 1; height: 24px; padding: 0 8px;
+  font: 500 12px var(--sans); color: var(--muted-fg);
+  background: transparent; border: 1px solid transparent;
+  border-radius: calc(var(--radius) - 4px); cursor: pointer;
+}
+.tabs button[aria-selected="true"] { color: var(--fg); background: var(--bg); border-color: var(--border); }
+
+.hosts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.host { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
+.host .name { font-weight: 500; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-fg); flex: none; }
+.host[data-state="ok"] .dot { background: var(--fg); }
+.host[data-state="error"] .dot { background: var(--destructive); }
+.host[data-state="error"] .muted { color: var(--destructive); }
+.host[data-state="running"] .dot, .host[data-state="waiting"] .dot { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+
+.card {
+  background: var(--card); color: var(--card-fg);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; min-width: 0;
+}
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stat .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stat .hint { font-size: 11.5px; color: var(--muted-fg); margin-top: 2px; }
+.kinds { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; margin: 4px 0 0; font-size: 11.5px; }
+.kinds dt { color: var(--muted-fg); }
+.kinds dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+.agents { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.badge {
+  display: inline-block; padding: 0 6px; line-height: 18px;
+  font-size: 11.5px; border-radius: 999px;
+  background: var(--secondary); color: var(--secondary-fg);
+}
+.badge.warn { background: transparent; color: var(--destructive); border: 1px solid var(--destructive); }
+
+.charts { display: grid; gap: 12px; }
+.chart-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px; }
+.bars { display: block; width: 100%; height: 72px; }
+.bars rect { fill: var(--primary); }
+.bars rect:hover { opacity: .7; }
+.axis { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted-fg); margin-top: 2px; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+th { font-weight: 500; color: var(--muted-fg); font-size: 12px; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: var(--accent); color: var(--accent-fg); }
+th:first-child, td:first-child { padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.models { overflow-wrap: anywhere; }
+.project { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sort {
+  all: unset; cursor: pointer; display: inline-flex; gap: 3px; align-items: center;
+}
+th.num .sort { flex-direction: row-reverse; }
+.sort:focus-visible { outline: 2px solid var(--ring); }
+.arrow { width: 9px; }
+
+.empty, .empty-state { color: var(--muted-fg); }
+.empty-state { display: flex; flex-direction: column; gap: 4px; padding: 18px 12px; }
+.empty-state p:first-child { color: var(--fg); }
+footer { padding: 2px 0 8px; }
+
+/* The wide editor tab. */
+@media (min-width: 720px) {
+  main { padding: 16px 20px; gap: 12px; }
+  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .charts { grid-template-columns: 1fr 1fr; }
+  .tabs { flex: 0 1 auto; }
+  .field { flex: 0 1 180px; }
+  .project { max-width: 360px; }
+  .wide { display: table-cell; }
+}
+</style>
+</head>
+<body>
+  <main id="app"></main>
+<script type="module">
+const $dom = (() => {
+// Every value from ccusage reaches the page through textContent or setAttribute, never as HTML.
+const SVG = 'http://www.w3.org/2000/svg';
+
+function fill(node, attrs, children) {
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (name === 'onClick') node.addEventListener('click', value);
+    else if (name === 'onChange') node.addEventListener('change', value);
+    else if (name === 'text') node.textContent = value;
+    else node.setAttribute(name, value === true ? '' : value);
+  }
+  node.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
+}
+
+const h = (tag, attrs = {}, ...children) => fill(document.createElement(tag), attrs, children);
+const s = (tag, attrs = {}, ...children) => fill(
+  document.createElementNS(SVG, tag), attrs, children,
+);
+
+function compact(value) {
+  for (const [size, unit] of [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) {
+    if (value >= size) return `${(value / size).toFixed(value >= size * 100 ? 0 : 1)}${unit}`;
+  }
+  return String(Math.round(value));
+}
+
+const full = (value) => Math.round(value).toLocaleString('en-US');
+
+function money(value) {
+  if (value >= 1000) return `$${Math.round(value).toLocaleString('en-US')}`;
+  return `$${value.toFixed(2)}`;
+}
+
+function ago(at, now = Date.now()) {
+  if (!at) return 'never';
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} d ago`;
+}
+
+function clock(at) {
+  if (!at) return '';
+  const d = new Date(at);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localDate(at = Date.now()) {
+  const d = new Date(at);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+return { h, s, compact, full, money, ago, clock, localDate };
+})();
+const $group = (() => {
+// Pure data shaping for the page: ranges, grouping by week or month, merging hosts and totals.
+// Dates are ccusage's local calendar days (YYYY-MM-DD), so all math here is on calendar dates.
+
+const KINDS = ['input', 'output', 'cacheWrite', 'cacheRead', 'total', 'cost'];
+
+const zero = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0, total: 0, cost: 0 });
+
+function addInto(sum, row) {
+  for (const kind of KINDS) sum[kind] += row[kind] ?? 0;
+  return sum;
+}
+
+const toDay = (date) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10));
+const fromDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Weeks start on Monday.
+function weekOf(date) {
+  const ms = toDay(date);
+  const weekday = (new Date(ms).getUTCDay() + 6) % 7;
+  return fromDay(ms - weekday * 86_400_000);
+}
+
+const monthOf = (date) => date.slice(0, 7);
+
+function periodOf(date, view) {
+  if (view === 'weekly') return weekOf(date);
+  if (view === 'monthly') return monthOf(date);
+  return date;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function periodLabel(key, view) {
+  const month = MONTHS[+key.slice(5, 7) - 1];
+  if (view === 'monthly') return `${month} ${key.slice(0, 4)}`;
+  const day = `${+key.slice(8, 10)} ${month} ${key.slice(0, 4)}`;
+  return view === 'weekly' ? `Week of ${day}` : day;
+}
+
+// The first day a range keeps, or null for all time. today is YYYY-MM-DD.
+function rangeStart(range, today) {
+  const days = { '7d': 7, '30d': 30, '90d': 90, '365d': 365 }[range];
+  return days ? fromDay(toDay(today) - (days - 1) * 86_400_000) : null;
+}
+
+function inRange(days, range, today) {
+  const start = rangeStart(range, today);
+  return start ? days.filter((d) => d.date >= start) : days;
+}
+
+function groupDays(days, view) {
+  const groups = new Map();
+  for (const day of days) {
+    const key = periodOf(day.date, view);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, label: periodLabel(key, view), ...zero(), models: {}, agents: new Set() };
+      groups.set(key, group);
+    }
+    addInto(group, day);
+    for (const [name, [tokens, cost]] of Object.entries(day.models ?? {})) {
+      const [t, c] = group.models[name] ?? [0, 0];
+      group.models[name] = [t + tokens, c + cost];
+    }
+    for (const agent of day.agents ?? []) group.agents.add(agent);
+  }
+  return [...groups.values()]
+    .map((g) => ({ ...g, agents: [...g.agents].sort() }))
+    .sort((a, b) => b.key.localeCompare(a.key));
+}
+
+function sumRows(rows) {
+  return rows.reduce((sum, row) => addInto(sum, row), zero());
+}
+
+function topModel(rows) {
+  const by = {};
+  for (const row of rows) {
+    for (const [name, [tokens]] of Object.entries(row.models ?? {})) by[name] = (by[name] ?? 0) + tokens;
+  }
+  const best = Object.entries(by).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  return best && best[1] > 0 ? best[0] : null;
+}
+
+const modelsByUse = (models) => Object.entries(models ?? {})
+  .sort((a, b) => b[1][0] - a[1][0] || a[0].localeCompare(b[0]))
+  .map(([name]) => name);
+
+// One report from several hosts' reports: days added up by date, sessions tagged with their host.
+function mergeReports(entries) {
+  const byDate = new Map();
+  const sessions = [];
+  const unpriced = new Set();
+  const skipped = [];
+  let sessionCount = 0;
+  for (const { host, report } of entries) {
+    for (const day of report.days) {
+      let into = byDate.get(day.date);
+      if (!into) {
+        into = { date: day.date, ...zero(), models: {}, agents: [] };
+        byDate.set(day.date, into);
+      }
+      addInto(into, day);
+      for (const [name, [tokens, cost]] of Object.entries(day.models ?? {})) {
+        const [t, c] = into.models[name] ?? [0, 0];
+        into.models[name] = [t + tokens, c + cost];
+      }
+      into.agents = [...new Set([...into.agents, ...day.agents])].sort();
+    }
+    for (const session of report.sessions) sessions.push({ ...session, host });
+    for (const name of report.unpriced ?? []) unpriced.add(name);
+    for (const skip of report.skipped ?? []) skipped.push({ ...skip, host });
+    sessionCount += report.sessionCount ?? report.sessions.length;
+  }
+  return {
+    days: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    sessions: sessions.sort((a, b) => b.last.localeCompare(a.last)),
+    sessionCount,
+    unpriced: [...unpriced].sort(),
+    skipped,
+  };
+}
+
+function sessionsInRange(sessions, range, today) {
+  const start = rangeStart(range, today);
+  return start ? sessions.filter((s) => s.last.slice(0, 10) >= start) : sessions;
+}
+
+const SORTERS = {
+  project: (s) => s.project.toLowerCase(),
+  models: (s) => s.models.join(', ').toLowerCase(),
+  total: (s) => s.total,
+  cost: (s) => s.cost,
+  last: (s) => s.last,
+  host: (s) => (s.host ?? '').toLowerCase(),
+};
+
+function sortSessions(sessions, key, descending) {
+  const pick = SORTERS[key] ?? SORTERS.last;
+  const sign = descending ? -1 : 1;
+  return [...sessions].sort((a, b) => {
+    const x = pick(a);
+    const y = pick(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * sign;
+  });
+}
+
+// The last folder of a project path, for a narrow column; the full path goes in the title.
+const folderName = (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
+return { zero, weekOf, monthOf, periodOf, periodLabel, rangeStart, inRange, groupDays, sumRows, topModel, modelsByUse, mergeReports, sessionsInRange, sortSessions, folderName };
+})();
+const $app = (() => {
+// The dashboard. It asks the worker for nothing until Refresh is pressed, and keeps what it gets in
+// this page's memory only.
+const { ago, clock, compact, full, h, localDate, money, s } = $dom;
+const {
+  folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
+  sumRows, topModel,
+} = $group;
+
+const VIEWS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['sessions', 'Sessions']];
+const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'],
+  ['365d', 'Last 12 months'], ['all', 'All time']];
+const CHART_MAX = 31;
+const PAGE = 100;
+
+const ICON_REFRESH = 'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5';
+
+function createApp({ ask, root = document.getElementById('app'), now = () => Date.now() }) {
+  const state = {
+    host: 'all',
+    view: 'daily',
+    range: 'all',
+    sort: { key: 'last', desc: true },
+    limit: PAGE,
+    known: [],
+    hosts: new Map(),
+    reports: new Map(),
+    job: null,
+    running: false,
+    lastLoaded: null,
+    warning: '',
+  };
+  let timer = null;
+
+  const icon = (path, cls) => s('svg', { viewBox: '0 0 24 24', class: cls, 'aria-hidden': 'true' },
+    s('path', { d: path }));
+
+  async function takeReport(job, host) {
+    let text = '';
+    for (let part = 0, parts = 1; part < parts; part += 1) {
+      const answer = await ask('take', { job, host: host.id, part });
+      if (!answer) return null;
+      parts = answer.parts;
+      text += answer.text;
+    }
+    return JSON.parse(text);
+  }
+
+  async function absorb(status) {
+    if (!status?.job) return;
+    state.job = status.job;
+    state.running = status.running;
+    state.warning = status.warning ?? '';
+    if (status.known?.length) state.known = status.known;
+    for (const host of status.hosts ?? []) {
+      const seen = state.hosts.get(host.id);
+      const fresh = !seen || seen.job !== status.job || seen.state !== host.state;
+      state.hosts.set(host.id, { ...host, job: status.job });
+      if (fresh && host.state === 'ok' && host.parts > 0) {
+        try {
+          const report = await takeReport(status.job, host);
+          if (report) state.reports.set(host.id, { name: host.name, report, at: host.refreshedAt });
+        } catch {
+          state.hosts.set(host.id, { ...host, job: status.job, state: 'error', message: `${host.name}: the result could not be read` });
+        }
+      }
+      if (host.state === 'error') state.reports.delete(host.id);
+    }
+    if (!status.running) state.lastLoaded = status.finishedAt;
+  }
+
+  async function poll() {
+    timer = null;
+    try {
+      await absorb(await ask('status', {}));
+    } catch {
+      state.running = false;
+      state.warning = 'the plugin worker did not answer';
+    }
+    render();
+    if (state.running) timer = setTimeout(poll, 1_000);
+  }
+
+  async function refresh() {
+    if (state.running) return;
+    state.running = true;
+    render();
+    try {
+      await absorb(await ask('refresh', { host: state.host }));
+    } catch {
+      state.running = false;
+      state.warning = 'the plugin worker did not answer';
+    }
+    render();
+    if (state.running && !timer) timer = setTimeout(poll, 1_000);
+  }
+
+  function chosen() {
+    const ids = state.host === 'all' ? [...state.reports.keys()] : [state.host];
+    const entries = ids.filter((id) => state.reports.has(id))
+      .map((id) => ({ host: state.reports.get(id).name, report: state.reports.get(id).report }));
+    return entries.length ? mergeReports(entries) : null;
+  }
+
+  // ---- pieces ----
+
+  function header() {
+    const button = h('button', {
+      type: 'button', class: 'btn primary', onClick: refresh, disabled: state.running,
+      'aria-busy': state.running ? 'true' : null,
+    }, icon(ICON_REFRESH, state.running ? 'ico spin' : 'ico'), h('span', { text: state.running ? 'Refreshing' : 'Refresh' }));
+    const loaded = state.running ? 'refreshing…'
+      : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
+    return h('header', { class: 'top' },
+      h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
+        h('span', { class: 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
+      button);
+  }
+
+  function select(label, value, options, onChange) {
+    return h('label', { class: 'field' }, h('span', { class: 'label', text: label }),
+      h('select', { onChange: (e) => onChange(e.target.value) },
+        ...options.map(([v, text]) => h('option', { value: v, text, selected: v === value }))));
+  }
+
+  function controls() {
+    const hostOptions = [['all', 'All hosts'], ...state.known.map((host) => [host.id, host.name])];
+    if (state.host !== 'all' && !state.known.some((x) => x.id === state.host)) state.host = 'all';
+    const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...VIEWS.map(([id, text]) => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': state.view === id ? 'true' : 'false',
+      text, onClick: () => { state.view = id; state.limit = PAGE; render(); },
+    })));
+    return h('div', { class: 'controls' },
+      select('Host', state.host, hostOptions, (v) => { state.host = v; render(); }),
+      select('Range', state.range, RANGES, (v) => { state.range = v; state.limit = PAGE; render(); }),
+      tabs);
+  }
+
+  function hostList() {
+    const rows = [...state.hosts.values()]
+      .filter((host) => state.host === 'all' || host.id === state.host);
+    if (!rows.length && !state.warning) return null;
+    return h('ul', { class: 'hosts' },
+      state.warning ? h('li', { class: 'host', 'data-state': 'error' }, h('span', { class: 'dot' }),
+        h('span', { text: state.warning })) : null,
+      ...rows.map((host) => {
+        const text = host.state === 'ok' ? `loaded ${clock(host.refreshedAt)}`
+          : host.state === 'error' ? host.message
+            : 'refreshing…';
+        return h('li', { class: 'host', 'data-state': host.state },
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('span', { class: 'name', text: host.name }),
+          h('span', { class: 'muted', text }),
+          ...(host.skipped ?? []).map((skip) => h('span', {
+            class: 'badge warn', text: `${skip.agent}: ${skip.reason}, not counted`,
+          })));
+      }));
+  }
+
+  function stat(label, value, title, ...extra) {
+    return h('div', { class: 'card stat' }, h('div', { class: 'label', text: label }),
+      h('div', { class: 'value', text: value, title }), ...extra);
+  }
+
+  function totals(days, sessions, data) {
+    const sum = sumRows(days);
+    const kinds = [['Input', sum.input], ['Output', sum.output], ['Cache write', sum.cacheWrite], ['Cache read', sum.cacheRead]];
+    const model = topModel(days);
+    return h('section', { class: 'stats' },
+      stat('Total tokens', compact(sum.total), `${full(sum.total)} tokens`,
+        h('dl', { class: 'kinds' }, ...kinds.flatMap(([k, v]) => [
+          h('dt', { text: k }), h('dd', { text: compact(v), title: full(v) })]))),
+      stat('Cost (est.)', money(sum.cost), `$${sum.cost.toFixed(4)}, ccusage's estimate`,
+        h('div', { class: 'hint', text: 'ccusage estimate, not a bill' }),
+        data.unpriced.length ? h('div', { class: 'hint', text: `Not priced: ${data.unpriced.join(', ')}` }) : null),
+      stat('Sessions', full(sessions.length), state.range === 'all' ? 'every session ccusage found' : 'sessions active in this range'),
+      stat('Top model', model ?? '—', 'most tokens in this range'));
+  }
+
+  function agentsLine(days, data) {
+    const agents = [...new Set(days.flatMap((d) => d.agents))].sort();
+    return h('p', { class: 'agents' },
+      h('span', { class: 'muted', text: 'Includes ' }),
+      ...(agents.length ? agents : ['no agents']).map((a) => h('span', { class: 'badge', text: a })),
+      ...data.skipped.map((skip) => h('span', {
+        class: 'badge warn', text: `${skip.agent} skipped (${skip.reason}${state.host === 'all' ? `, ${skip.host}` : ''})`,
+      })));
+  }
+
+  function perHost(today) {
+    if (state.host !== 'all' || state.reports.size < 1) return null;
+    const rows = [...state.reports.entries()].map(([id, { name, report, at }]) => {
+      const days = inRange(report.days, state.range, today);
+      const sum = sumRows(days);
+      return h('tr', {},
+        h('td', { text: name }),
+        h('td', { class: 'num', text: compact(sum.total), title: full(sum.total) }),
+        h('td', { class: 'num', text: money(sum.cost) }),
+        h('td', { class: 'num', text: full(sessionsInRange(report.sessions, state.range, today).length) }),
+        h('td', { class: 'muted nowrap wide', text: clock(at), 'data-host': id }));
+    });
+    return h('section', { class: 'card' }, h('h2', { text: 'Per host' }),
+      h('div', { class: 'scroll' }, h('table', {},
+        h('thead', {}, h('tr', {}, ...['Host', 'Tokens', 'Cost', 'Sessions', 'Refreshed'].map((t, i) => h('th', { class: ['', 'num', 'num', 'num', 'wide'][i] || null, text: t })))),
+        h('tbody', {}, ...rows))));
+  }
+
+  function bars(groups, key, format, label) {
+    const series = groups.slice(0, CHART_MAX).reverse();
+    const max = Math.max(...series.map((g) => g[key]), 0);
+    const width = 600;
+    const height = 72;
+    const gap = series.length > 20 ? 1 : 2;
+    const bw = series.length ? width / series.length : width;
+    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'bars', role: 'img', 'aria-label': label },
+      ...series.map((g, i) => {
+        const bh = max > 0 ? Math.max(g[key] > 0 ? 1 : 0, (g[key] / max) * (height - 2)) : 0;
+        return s('rect', { x: i * bw + gap / 2, y: height - bh, width: Math.max(1, bw - gap), height: bh, rx: 1.5 },
+          s('title', { text: `${g.label}: ${format(g[key])}` }));
+      }));
+    return h('div', { class: 'chart' },
+      h('div', { class: 'chart-head' }, h('span', { class: 'label', text: label }), h('span', { class: 'muted', text: `max ${format(max)}` })),
+      svg,
+      h('div', { class: 'axis' }, h('span', { text: series[0]?.label ?? '' }), h('span', { text: series.at(-1)?.label ?? '' })));
+  }
+
+  function periods(days) {
+    const groups = groupDays(days, state.view);
+    if (!groups.length) return h('p', { class: 'empty', text: 'No usage in this range.' });
+    const shown = groups.slice(0, state.limit);
+    const rows = shown.map((g) => {
+      const names = modelsByUse(g.models);
+      return h('tr', {},
+        h('td', { class: 'nowrap', text: g.label }),
+        h('td', {}, h('div', { class: 'models', text: names.join(', ') || '—' }),
+          h('div', { class: 'muted small', text: g.agents.join(', ') })),
+        h('td', { class: 'num', text: compact(g.total), title: `${full(g.total)} tokens · input ${full(g.input)} · output ${full(g.output)} · cache write ${full(g.cacheWrite)} · cache read ${full(g.cacheRead)}` }),
+        h('td', { class: 'num', text: money(g.cost), title: `$${g.cost.toFixed(4)}` }));
+    });
+    return h('div', { class: 'stack' },
+      h('section', { class: 'card charts' },
+        bars(groups, 'total', compact, 'Tokens'),
+        bars(groups, 'cost', money, 'Cost (est.)')),
+      h('section', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', { text: 'Period' }), h('th', { text: 'Models and agents' }), h('th', { class: 'num', text: 'Tokens' }), h('th', { class: 'num', text: 'Cost' }))),
+        h('tbody', {}, ...rows))),
+      more(groups.length)));
+  }
+
+  function more(total) {
+    if (total <= state.limit) return null;
+    return h('button', { type: 'button', class: 'btn more', text: `Show more (${full(total - state.limit)} left)`, onClick: () => { state.limit += PAGE; render(); } });
+  }
+
+  function sessionsView(sessions) {
+    if (!sessions.length) return h('p', { class: 'empty', text: 'No sessions in this range.' });
+    const sorted = sortSessions(sessions, state.sort.key, state.sort.desc);
+    const all = state.host === 'all' && state.reports.size > 1;
+    const cols = [['project', 'Project folder', ''], ...(all ? [['host', 'Host', '']] : []),
+      ['models', 'Models', ''], ['total', 'Tokens', 'num'], ['cost', 'Cost', 'num'], ['last', 'Last active', '']];
+    const head = cols.map(([key, text, cls]) => {
+      const active = state.sort.key === key;
+      return h('th', { class: cls || null, 'aria-sort': active ? (state.sort.desc ? 'descending' : 'ascending') : null },
+        h('button', { type: 'button', class: 'sort', onClick: () => {
+          state.sort = { key, desc: active ? !state.sort.desc : key !== 'project' && key !== 'models' && key !== 'host' };
+          render();
+        } }, h('span', { text }), h('span', { class: 'arrow', text: active ? (state.sort.desc ? '↓' : '↑') : '' })));
+    });
+    const rows = sorted.slice(0, state.limit).map((row) => h('tr', {},
+      h('td', { class: 'project', title: row.project, text: folderName(row.project) || '—' }),
+      all ? h('td', { class: 'nowrap', text: row.host }) : null,
+      h('td', {}, h('div', { class: 'models', text: row.models.join(', ') || '—' }),
+        h('div', { class: 'muted small', text: row.agents.join(', ') })),
+      h('td', { class: 'num', text: compact(row.total), title: `${full(row.total)} tokens · input ${full(row.input)} · output ${full(row.output)} · cache write ${full(row.cacheWrite)} · cache read ${full(row.cacheRead)}` }),
+      h('td', { class: 'num', text: money(row.cost) }),
+      h('td', { class: 'nowrap muted', text: row.last ? clock(Date.parse(row.last)) : '—', title: row.last })));
+    return h('section', { class: 'card' }, h('div', { class: 'scroll' }, h('table', { class: 'sessions' },
+      h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows))), more(sorted.length));
+  }
+
+  function empty() {
+    return h('section', { class: 'card empty-state' },
+      h('p', { text: 'Press Refresh to run ccusage on the chosen host.' }),
+      h('p', { class: 'muted', text: 'Nothing runs until you do. Results stay in this panel only and are gone when it closes.' }));
+  }
+
+  function render() {
+    const today = localDate(now());
+    const data = chosen();
+    const body = [];
+    if (!data) {
+      body.push(empty());
+    } else {
+      const days = inRange(data.days, state.range, today);
+      const sessions = sessionsInRange(data.sessions, state.range, today);
+      body.push(totals(days, sessions, data), agentsLine(days, data), perHost(today));
+      body.push(state.view === 'sessions' ? sessionsView(sessions) : periods(days));
+    }
+    root.replaceChildren(header(), controls(), hostList() ?? '', ...body.filter(Boolean),
+      h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }));
+  }
+
+  render();
+  return { render, refresh, state };
+}
+return { createApp };
+})();
+const $frame = (() => {
+// The Orca plugin frame: it asks the plugin's worker, which is the only way out of the frame.
+const { createApp } = $app;
+
+const { orca } = window;
+const ask = (name, input) => orca.plugin.request(name, input, { timeoutMs: 30_000 });
+
+// A custom editor frame must take its document; its content is not used.
+orca.document?.onDidChange(() => {});
+
+createApp({ ask });
+return {  };
+})();
+</script>
+</body>
+</html>
