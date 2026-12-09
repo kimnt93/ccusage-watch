@@ -1,0 +1,179 @@
+// Parsing, grouping, marker extraction, lock handling and the messages people see.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { lockedAgent, withSkips, SKIP_PATH } from '../lib/ccusage.js';
+import { extract } from '../lib/extract.js';
+import { pickWorktree, remoteCommand } from '../lib/remote.js';
+import { normalize } from '../lib/report.js';
+import { message, parseHosts } from '../lib/service.js';
+import {
+  folderName, groupDays, inRange, mergeReports, monthOf, periodLabel, sortSessions, sumRows,
+  topModel, weekOf,
+} from '../ui/group.js';
+import { ccusageOutput } from './fixtures.js';
+
+const LOCKED = "Error: CliError(\"Failed to inspect Antigravity database '/home/demo/x.db': database is locked (code 5)\")";
+
+test('normalize keeps ccusage totals and every kind of token', () => {
+  const raw = ccusageOutput();
+  const report = normalize(raw);
+  assert.equal(report.days.length, 4);
+  const sum = sumRows(report.days);
+  assert.equal(sum.total, raw.totals.totalTokens);
+  assert.equal(sum.cost, raw.totals.totalCost);
+  assert.equal(sum.input, raw.totals.inputTokens);
+  assert.equal(sum.cacheRead, raw.totals.cacheReadTokens);
+  assert.deepEqual(report.days[1].agents, ['claude', 'codex']);
+  assert.deepEqual(report.days[1].models['model-b'], [10, 0.5]);
+  assert.equal(report.sessionCount, 2);
+  assert.equal(report.sessions[0].project, '/work/demo/beta', 'newest session first');
+  assert.deepEqual(report.sessions[0].agents, ['pi']);
+  assert.deepEqual(report.unpriced, ['model-free']);
+});
+
+test('normalize refuses output with no daily rows and drops bad values', () => {
+  assert.throws(() => normalize({}), /no daily rows/);
+  assert.throws(() => normalize(null), /no daily rows/);
+  const report = normalize({ daily: [{ period: 'x' }, { period: '2026-01-01', totalTokens: -5, totalCost: 'a' }] });
+  assert.equal(report.days.length, 1);
+  assert.equal(report.days[0].total, 0);
+  assert.equal(report.days[0].cost, 0);
+});
+
+test('weeks start on Monday and months are calendar months', () => {
+  assert.equal(weekOf('2026-11-02'), '2026-11-02'); // a Monday
+  assert.equal(weekOf('2026-11-08'), '2026-11-02'); // the Sunday after
+  assert.equal(weekOf('2026-11-09'), '2026-11-09');
+  assert.equal(weekOf('2026-01-01'), '2025-12-29'); // across a year
+  assert.equal(monthOf('2026-11-30'), '2026-11');
+  assert.equal(periodLabel('2026-11-02', 'weekly'), 'Week of 2 Nov 2026');
+  assert.equal(periodLabel('2026-11', 'monthly'), 'Nov 2026');
+});
+
+test('grouping by week and month adds up tokens, cost, models and agents', () => {
+  const { days } = normalize(ccusageOutput());
+  const weeks = groupDays(days, 'weekly');
+  assert.deepEqual(weeks.map((w) => w.key), ['2026-11-30', '2026-11-09', '2026-11-02']);
+  const first = weeks.at(-1);
+  assert.equal(first.total, days[0].total + days[1].total);
+  assert.deepEqual(first.agents, ['claude', 'codex']);
+  assert.deepEqual(first.models['model-a'], [1060 + 115, 1.75]);
+  const months = groupDays(days, 'monthly');
+  assert.deepEqual(months.map((m) => m.key), ['2026-12', '2026-11']);
+  assert.equal(months[1].cost, 1.5 + 0.75 + 2);
+  assert.equal(sumRows(months).total, sumRows(days).total);
+  assert.equal(groupDays(days, 'daily').length, 4);
+});
+
+test('ranges, top model, merging hosts and session sorting', () => {
+  const { days, sessions } = normalize(ccusageOutput());
+  assert.equal(inRange(days, '7d', '2026-12-05').length, 1);
+  assert.equal(inRange(days, '30d', '2026-12-05').length, 2);
+  assert.equal(inRange(days, 'all', '2026-12-01').length, 4);
+  assert.equal(topModel(days), 'model-a');
+  const one = normalize(ccusageOutput());
+  const merged = mergeReports([{ host: 'a', report: one }, { host: 'b', report: { ...one, skipped: [{ agent: 'Antigravity', reason: 'database locked' }] } }]);
+  assert.equal(merged.days.length, 4);
+  assert.equal(sumRows(merged.days).total, 2 * sumRows(days).total);
+  assert.equal(merged.sessions.length, 4);
+  assert.equal(merged.sessionCount, 4);
+  assert.deepEqual(merged.skipped, [{ agent: 'Antigravity', reason: 'database locked', host: 'b' }]);
+  assert.deepEqual(sortSessions(sessions, 'cost', true).map((s) => s.cost), [2, 1.75]);
+  assert.deepEqual(sortSessions(sessions, 'project', false).map((s) => folderName(s.project)), ['alpha', 'beta']);
+});
+
+function screen(lines) {
+  return lines.flatMap((line) => {
+    const out = [];
+    for (let at = 0; at < line.length; at += 80) out.push(line.slice(at, at + 80));
+    return out.length ? out : [''];
+  });
+}
+
+test('extract reads the payload between markers despite welcome text, the echo and wrapping', () => {
+  const body = gzipSync(JSON.stringify({ daily: [] })).toString('base64');
+  const lines = screen([
+    'Welcome to fish', `me@box ~> ${remoteCommand()}`, 'CW_BEGIN',
+    `  ${body.slice(0, 10)}  `, body.slice(10), 'CW_EXIT_0', 'CW_END', 'me@box ~> ',
+  ]);
+  assert.deepEqual(extract(lines), { daily: [] });
+  assert.equal(extract(lines.slice(0, 4)), null, 'no end marker yet');
+});
+
+test('extract reports a missing ccusage, a failure with its error text, and damage', () => {
+  assert.throws(() => extract(['CW_BEGIN', 'CW_NO_CCUSAGE', 'CW_END']), (e) => e.code === 'missing');
+  assert.throws(() => extract(['CW_BEGIN', `CW_ERR ${LOCKED}`, 'CW_EXIT_1', 'CW_END']),
+    (e) => e.code === 'failed' && lockedAgent(e.detail) === 'Antigravity');
+  assert.throws(() => extract(['CW_BEGIN', 'not base64!', 'CW_EXIT_0', 'CW_END']), (e) => e.code === 'bad_output');
+  assert.throws(() => extract(['CW_BEGIN', 'AAAA', 'CW_EXIT_0', 'CW_END']), (e) => e.code === 'bad_output');
+  assert.throws(() => extract(['echo', 'CW_END']), /start of the output/);
+});
+
+test('the remote command works in a real shell, with and without ccusage', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ccusage-watch-shell-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const data = JSON.stringify({ daily: [{ period: '2026-01-01' }] });
+  writeFileSync(join(dir, 'ccusage'), `#!/bin/sh\nif [ "$ANTIGRAVITY_DATA_DIR" = "${SKIP_PATH}" ]; then printf '%s' '${data}'; else echo 'Failed to inspect Antigravity database: database is locked (code 5)' >&2; exit 1; fi\n`, { mode: 0o755 });
+  const run = (command, path) => execFileSync('/bin/sh', ['-c', command], {
+    env: { PATH: `${path}:/usr/bin:/bin` }, encoding: 'utf8',
+  }).split('\n');
+  assert.throws(() => extract(run(remoteCommand(), dir)), (e) => lockedAgent(e.detail) === 'Antigravity');
+  assert.deepEqual(extract(run(remoteCommand(['ANTIGRAVITY_DATA_DIR']), dir)), JSON.parse(data));
+  assert.throws(() => extract(run(remoteCommand(), join(dir, 'none'))), (e) => e.code === 'missing');
+  assert.throws(() => remoteCommand(['PATH']), /unknown skip/);
+});
+
+test('a lock is retried once, then that agent is skipped and named', async () => {
+  const seen = [];
+  const result = await withSkips(async (skips) => {
+    seen.push(skips);
+    if (!skips.includes('ANTIGRAVITY_DATA_DIR')) throw Object.assign(new Error('x'), { detail: LOCKED });
+    return { daily: [] };
+  }, { sleep: async () => {} });
+  assert.deepEqual(seen, [[], [], ['ANTIGRAVITY_DATA_DIR']]);
+  assert.deepEqual(result.skipped, [{ agent: 'Antigravity', reason: 'database locked' }]);
+
+  let calls = 0;
+  const brief = await withSkips(async () => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new Error('x'), { detail: LOCKED });
+    return 1;
+  }, { sleep: async () => {} });
+  assert.deepEqual(brief, { raw: 1, skipped: [] }, 'a brief lock costs one retry and skips nothing');
+
+  await assert.rejects(withSkips(async () => {
+    throw Object.assign(new Error('x'), { detail: 'Failed to inspect Mystery database: database is locked' });
+  }, { sleep: async () => {} }), /Mystery: database locked/);
+  await assert.rejects(withSkips(async () => { throw new Error('other'); }, { sleep: async () => {} }), /other/);
+});
+
+test('failure messages are plain and name the host; never a zero', () => {
+  const host = { name: 'farm' };
+  assert.equal(message(host, { code: 'missing' }), 'ccusage not installed on farm');
+  assert.equal(message(host, { code: 'not_connected' }), 'farm is not connected');
+  assert.equal(message(host, { code: 'no_project' }), 'no project on farm to start a terminal in');
+  assert.equal(message(host, { code: 'timeout', message: 'no answer in 600 s' }), 'farm did not answer in time (600 s)');
+  assert.equal(message(host, { code: 'locked', message: 'Mystery: database locked' }), 'Mystery: database locked on farm');
+  assert.equal(message(host, { code: 'failed', detail: '\nboom\nmore' }), 'ccusage failed on farm: boom');
+});
+
+test('hosts and workspaces are read defensively', () => {
+  const hosts = parseHosts({ hosts: [
+    { kind: 'ssh', name: 'a\u0007b', id: 'ssh-1', connected: false },
+    { kind: 'environment', name: 'x', id: '--evil' },
+    { kind: 'other', id: 'z' },
+  ] });
+  assert.deepEqual(hosts.map((h) => [h.id, h.name, h.connected]), [['local', 'this machine', true], ['ssh-1', 'a b', false]]);
+  assert.equal(pickWorktree([
+    { worktreeId: 'r::/a', hostId: 'ssh-2', isMainWorktree: true },
+    { worktreeId: 'r::/b', hostId: 'local', isArchived: true },
+    { worktreeId: 'r::/c', hostId: 'local' },
+    { worktreeId: 'r::/d', hostId: 'local', isMainWorktree: true },
+  ], 'local'), 'r::/d');
+  assert.equal(pickWorktree([{ worktreeId: '-x', hostId: 'local' }], 'local'), null);
+});

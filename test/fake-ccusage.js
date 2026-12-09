@@ -1,0 +1,20 @@
+// Stands in for ccusage. FAKE_CCUSAGE: ok | locked (Antigravity stays locked until it is skipped) |
+// hang | evil. FAKE_LOG records each call and the skip variables it saw.
+import { appendFileSync } from 'node:fs';
+import { ccusageOutput } from './fixtures.js';
+
+const mode = process.env.FAKE_CCUSAGE ?? 'ok';
+const skipped = process.env.ANTIGRAVITY_DATA_DIR === '/nonexistent/ccusage-watch-skip';
+if (process.env.FAKE_LOG) {
+  appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({
+    tool: 'ccusage', argv: process.argv.slice(2), skipped, mode: process.env.CCUSAGE_MODE ?? null,
+  })}\n`);
+}
+if (mode === 'hang') {
+  setInterval(() => {}, 1_000);
+} else if (mode === 'locked' && !skipped) {
+  process.stderr.write("Error: CliError(\"Failed to inspect Antigravity database '/home/demo/.gemini/antigravity-cli/conversations/x.db': database is locked (code 5)\")\n");
+  process.exitCode = 1;
+} else {
+  process.stdout.write(JSON.stringify(ccusageOutput({ evil: mode === 'evil' }), null, 2));
+}
