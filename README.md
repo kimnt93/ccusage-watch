@@ -43,8 +43,6 @@ All images in this README are drawn from invented demo data.
 
 ## Install
 
-The repository is private; you need read access to it.
-
 ```sh
 orca plugin install kimnt93/ccusage-watch --environment local
 ```
