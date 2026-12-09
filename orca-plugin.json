@@ -4,7 +4,7 @@
   "publisher": "kimnt93",
   "name": "ccusage-watch",
   "version": "1.0.0",
-  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can update ccusage or write a small wrapper on a host when you confirm. Runs with your user account's access and keeps usage in memory.",
+  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can install or update ccusage on a host when you confirm. Runs with your user account's access and keeps usage in memory.",
   "author": {
     "name": "kimnt93",
     "url": "https://github.com/kimnt93"
@@ -53,18 +53,18 @@
   },
   "cover": {
     "path": "images/cover.png",
-    "alt": "ccusage-watch showing token and cost totals, weekly bars stacked by host with a tooltip for one week, and a legend. Demo data."
+    "alt": "ccusage-watch showing token and cost totals, weekly cost bars stacked by machine with a tooltip for one week, and a legend. Demo data."
   },
   "screenshots": [
     {
       "path": "images/overview.png",
-      "alt": "All hosts by day: totals, the agents included, a per-host table, and token and cost bars stacked by host with a hover tooltip. Demo data.",
-      "caption": "Every host at once, by day, with a bar tooltip (demo data)"
+      "alt": "All hosts by day: totals, a per-host table, and token bars stacked by harness with a tooltip listing each harness's input, output, cache and cost. Demo data.",
+      "caption": "Tokens by harness, with a full tooltip (demo data)"
     },
     {
-      "path": "images/sessions.png",
-      "alt": "The sessions view for all hosts and all time: project folder, host, models, tokens, cost and last activity, sorted by cost. Demo data.",
-      "caption": "Sessions across every host, sortable by any column (demo data)"
+      "path": "images/models.png",
+      "alt": "Weekly cost stacked by model: the six largest models and a grey Other, with a note naming the folded models and a tooltip. Demo data.",
+      "caption": "Cost by model, top six and Other (demo data)"
     },
     {
       "path": "images/light.png",
@@ -73,13 +73,18 @@
     },
     {
       "path": "images/config.png",
-      "alt": "The Config area for one host: ccusage command, project folder, time zone, agent data paths and agents to include, with Update and Set up buttons. Demo data.",
+      "alt": "The Config area for one host: ccusage command, project folder and agents to include, with the Update button. Demo data.",
       "caption": "Per-host Config (demo data)"
     },
     {
+      "path": "images/install.png",
+      "alt": "The host list with an Install ccusage button on the row of a host that has no ccusage, next to the Offline switch and Refresh. Demo data.",
+      "caption": "Install ccusage on a host that does not have it (demo data)"
+    },
+    {
       "path": "images/confirm.png",
-      "alt": "The confirmation before Set up, showing the exact wrapper text that would be written. Demo data.",
-      "caption": "Set up shows exactly what it writes before it runs (demo data)"
+      "alt": "The confirmation before Install, showing the exact npm command that would run on that host. Demo data.",
+      "caption": "Install shows the exact command before it runs (demo data)"
     }
   ]
 }

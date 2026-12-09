@@ -160,23 +160,82 @@ export function sortSessions(sessions, key, descending) {
 // The last folder of a project path, for a narrow column; the full path goes in the title.
 export const folderName = (path) => String(path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
 
-// One row per period with each host's share, for stacked charts. entries: [{ host, report }];
-// hosts keep their order, so a host keeps its colour.
-export function stackByHost(entries, view, range, today) {
+export const TOP = 6;
+export const OTHER = 'Other';
+const REST = Object.freeze({ harness: 'not split by harness', model: 'not split by model' });
+
+const fromSplit = ([input, output, cacheWrite, cacheRead, total, cost]) => ({
+  input, output, cacheWrite, cacheRead, total, cost,
+});
+
+// One day's figures for a grouping, as [name, figures]. Harness and model figures are ccusage's own
+// per-agent and per-model rows. Whatever the day holds beyond them (a model's tokens are only its
+// four kinds, while a day's total can hold tokens that are in no kind) is kept as its own part, so
+// the parts always add up to the day and nothing is spread over groups by guess.
+export function dayParts(day, by, host) {
+  if (by === 'machine') return [[host, addInto(zero(), day)]];
+  const parts = Object.entries((by === 'harness' ? day.byAgent : day.byModel) ?? {})
+    .map(([name, values]) => [name, fromSplit(values)]);
+  const rest = zero();
+  for (const kind of KINDS) {
+    rest[kind] = Math.max(0, (day[kind] ?? 0) - parts.reduce((a, [, p]) => a + p[kind], 0));
+  }
+  if (rest.total > 0 || rest.cost > 1e-9) parts.push([REST[by], rest]);
+  return parts;
+}
+
+function slot(map, name) {
+  let figures = map.get(name);
+  if (!figures) {
+    figures = zero();
+    map.set(name, figures);
+  }
+  return figures;
+}
+
+// One row per period for the stacked chart. by: machine | harness | model; metric: cost | tokens.
+// Groups are ranked by the metric over the whole range; past the top six, harnesses and models
+// are folded into Other. Each row keeps every group's own figures for the tooltip.
+export function stackBy(entries, { view, range, today, by, metric }) {
+  const key = metric === 'tokens' ? 'total' : 'cost';
   const periods = new Map();
-  entries.forEach(({ host, report }, index) => {
-    for (const group of groupDays(inRange(report.days, range, today), view)) {
-      let row = periods.get(group.key);
+  const totals = new Map();
+  for (const { host, report } of entries) {
+    for (const day of inRange(report.days, range, today)) {
+      const period = periodOf(day.date, view);
+      let row = periods.get(period);
       if (!row) {
-        row = { key: group.key, label: group.label, total: 0, cost: 0, parts: [] };
-        periods.set(group.key, row);
+        row = { key: period, label: periodLabel(period, view), ...zero(), groups: new Map() };
+        periods.set(period, row);
       }
-      row.parts.push({ host, index, total: group.total, cost: group.cost });
-      row.total += group.total;
-      row.cost += group.cost;
+      addInto(row, day);
+      for (const [name, figures] of dayParts(day, by, host)) {
+        addInto(slot(row.groups, name), figures);
+        addInto(slot(totals, name), figures);
+      }
     }
-  });
-  const rows = [...periods.values()].sort((a, b) => b.key.localeCompare(a.key));
-  if (view !== 'daily' || rows.length < 2) return rows;
-  return fillDays(rows).map((row) => ({ parts: [], ...row }));
+  }
+  const rest = REST[by];
+  const ranked = [...totals].filter(([name]) => name !== rest)
+    .sort((a, b) => b[1][key] - a[1][key] || a[0].localeCompare(b[0]))
+    .map(([name]) => name);
+  const fold = by !== 'machine' && ranked.length > TOP;
+  const folded = new Set(fold ? ranked.slice(TOP) : []);
+  const series = [...(fold ? ranked.slice(0, TOP) : ranked), ...(fold ? [OTHER] : []), ...(totals.has(rest) ? [rest] : [])];
+  const seriesOf = (name) => (folded.has(name) ? OTHER : name);
+  const shaped = [...periods.values()].map(({ groups, ...row }) => {
+    const sums = new Map();
+    for (const [name, figures] of groups) addInto(slot(sums, seriesOf(name)), figures);
+    return {
+      ...row,
+      parts: series.filter((name) => sums.has(name)).map((name) => ({ name, ...sums.get(name) }))
+        .filter((part) => part.total > 0 || part.cost > 0),
+      all: [...groups].map(([name, figures]) => ({ name, series: seriesOf(name), ...figures }))
+        .sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name)),
+    };
+  }).sort((a, b) => b.key.localeCompare(a.key));
+  const rows = view === 'daily' && shaped.length > 1
+    ? fillDays(shaped).map((row) => ({ parts: [], all: [], ...row }))
+    : shaped;
+  return { rows, series, folded: [...folded], rest: totals.has(rest) ? rest : null };
 }

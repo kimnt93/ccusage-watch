@@ -1,9 +1,10 @@
-// The dashboard. It runs nothing on a host until Refresh, Update, Install or Set up is pressed, and keeps
-// usage in this page's memory only. Opening Config reads the plugin's own stored settings.
+// The dashboard. It runs nothing on a host until Refresh, Update or Install is pressed, and keeps
+// usage in this page's memory only. Opening it reads the stored switches (Offline, metric, group
+// by); opening Config reads the plugin's own stored per-host settings.
 import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
 import {
-  folderName, groupDays, inRange, mergeReports, modelsByUse, sessionsInRange, sortSessions,
-  stackByHost, sumRows, topModel,
+  folderName, groupDays, inRange, mergeReports, modelsByUse, OTHER, sessionsInRange, sortSessions,
+  stackBy, sumRows, topModel, TOP,
 } from './group.js';
 
 const VIEWS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['sessions', 'Sessions']];
@@ -11,7 +12,10 @@ const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90
   ['365d', 'Last 12 months'], ['all', 'All time']];
 const CHART_MAX = 31;
 const PAGE = 100;
-const SERIES = 5;
+const SERIES = 6;
+const METRICS = [['cost', 'Cost'], ['tokens', 'Tokens']];
+const GROUPS = [['machine', 'Machine'], ['harness', 'Harness'], ['model', 'Model']];
+const KIND_COLUMNS = [['input', 'Input'], ['output', 'Output'], ['cacheWrite', 'Cache write'], ['cacheRead', 'Cache read']];
 
 const ICON_REFRESH = 'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5';
 const ICON_SETTINGS = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z';
@@ -29,6 +33,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     job: null,
     kind: 'load',
     running: false,
+    offline: false,
+    metric: 'cost',
+    by: 'machine',
     lastLoaded: null,
     warning: '',
     failed: false,
@@ -63,7 +70,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.kind = status.kind ?? state.kind;
     state.running = status.running;
     if (status.known?.length) state.known = status.known;
-    if (status.kind === 'update' || status.kind === 'setup') {
+    if (status.kind === 'update') {
       state.write = { kind: status.kind, ...(status.hosts?.[0] ?? {}), running: status.running };
       return;
     }
@@ -128,6 +135,25 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     begin(() => ask('refresh', { host: state.host }));
   }
 
+  function takeSettings(settings) {
+    if (!settings) return;
+    state.offline = settings.offline === true;
+    if (METRICS.some(([id]) => id === settings.metric)) state.metric = settings.metric;
+    if (GROUPS.some(([id]) => id === settings.by)) state.by = settings.by;
+  }
+
+  // The chart switches apply at once; the stored value is only for next time.
+  async function setSetting(change) {
+    Object.assign(state, change);
+    render();
+    try {
+      takeSettings((await ask('settings.set', change))?.settings);
+    } catch {
+      state.warning = 'the setting could not be saved';
+    }
+    render();
+  }
+
   async function openConfig() {
     state.configOpen = !state.configOpen;
     state.configNote = '';
@@ -143,19 +169,15 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
 
   async function saveConfig(form) {
     const data = new FormData(form);
-    const env = {};
-    for (const name of state.config.envNames) env[name] = String(data.get(`env:${name}`) ?? '');
     const config = {
       ccusage: String(data.get('ccusage') ?? ''),
       folder: String(data.get('folder') ?? ''),
-      tz: String(data.get('tz') ?? ''),
-      env,
       skip: state.config.agents.filter((agent) => !data.get(`agent:${agent}`)),
     };
     const answer = await ask('config.save', { host: state.host, config });
     if (answer?.ok) {
       state.config = { ...state.config, config: answer.config };
-      state.configNote = 'Saved. It is used from the next Refresh, Update or Set up.';
+      state.configNote = 'Saved. It is used from the next Refresh or Update.';
     } else {
       state.configNote = answer?.error ?? 'Not saved.';
     }
@@ -199,10 +221,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     const loaded = state.running ? (writing ? 'a host is being changed…' : 'refreshing…')
       : failed ? 'refresh failed, see below'
         : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
+    const offline = h('label', { class: 'switch', title: 'Ticked: ccusage uses its cached prices and fetches nothing. Used from the next Refresh.' },
+      h('input', { type: 'checkbox', checked: state.offline, disabled: state.running, onChange: (e) => setSetting({ offline: e.target.checked }) }),
+      h('span', { text: 'Offline' }));
     return h('header', { class: 'top' },
       h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
         h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
-      button);
+      h('div', { class: 'row' }, offline, button));
   }
 
   function select(label, value, options, onChange) {
@@ -288,10 +313,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       field('ccusage command or path', h('input', { name: 'ccusage', value: config.ccusage, placeholder: detected.ccusage || 'ccusage', spellcheck: 'false' }), 'Empty: the ccusage found on the host\'s PATH.'),
       field('Project folder for the terminal', h('input', { name: 'folder', value: config.folder, list: 'cw-folders', placeholder: 'any workspace on this host', spellcheck: 'false' }),
         detected.folders.length ? `${detected.folders.length} workspace folders seen at the last Refresh.` : 'Refresh once to list this host\'s workspace folders.'),
-      field('TZ', h('input', { name: 'tz', value: config.tz, placeholder: detected.tz || 'host default', spellcheck: 'false' }), 'Time zone for grouping days.'),
       h('datalist', { id: 'cw-folders' }, ...detected.folders.map((f) => h('option', { value: f }))),
-      h('fieldset', { class: 'envs' }, h('legend', { text: 'Agent data paths (empty: ccusage default)' }),
-        ...info.envNames.map((env) => field(env, h('input', { name: `env:${env}`, value: config.env[env] ?? '', placeholder: 'default', spellcheck: 'false' })))),
       h('fieldset', { class: 'agents-pick' }, h('legend', { text: 'Agents to include' }),
         ...info.agents.map((agent) => h('label', { class: 'check' },
           h('input', { type: 'checkbox', name: `agent:${agent}`, checked: !config.skip.includes(agent) }),
@@ -301,14 +323,11 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host. Not secret; never sent anywhere.' })));
     form.addEventListener('submit', (e) => { e.preventDefault(); saveConfig(form); });
     const write = state.write;
-    const writeText = write && (write.running
-      ? `${write.kind === 'update' ? 'Updating ccusage on' : 'Setting up the wrapper on'} ${write.name ?? name}…`
-      : write.message);
+    const writeText = write && (write.running ? `Updating ccusage on ${write.name ?? name}…` : write.message);
     return h('section', { class: 'card config' },
       h('div', { class: 'row spread' }, h('h2', { text: `Config for ${name}` }),
         h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update'), text: `Update ccusage to ${info.version}` }),
-          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('setup'), text: 'Set up wrapper' }))),
+          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update'), text: `Update ccusage to ${info.version}` }))),
       state.configNote ? h('p', { class: 'note', text: state.configNote }) : null,
       writeText ? h('p', { class: write.state === 'error' ? 'note error' : 'note', text: writeText }) : null,
       form);
@@ -372,7 +391,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   }
 
   function perHost(today) {
-    if (state.host !== 'all' || state.reports.size < 1) return null;
+    if (state.host !== 'all' || state.reports.size < 2) return null;
     const rows = [...state.reports.values()].map(({ name, report, at }) => {
       const days = inRange(report.days, state.range, today);
       const sum = sumRows(days);
@@ -389,61 +408,112 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('tbody', {}, ...rows)));
   }
 
-  function tooltipFor(row) {
+  // A group's colour: a machine keeps its host colour everywhere; a harness or model its rank.
+  function colourOf(name, series) {
+    if (state.by === 'machine') return tone(name);
+    if (name === OTHER) return 'so';
+    const at = series.indexOf(name);
+    return at < 0 || at >= TOP ? 'sr' : `s${at % SERIES}`;
+  }
+
+  function segmented(label, setting, options) {
+    const value = state[setting];
+    return h('div', { class: 'seg-field' }, h('span', { class: 'label', text: label }),
+      h('div', { class: 'tabs seg', role: 'group', 'aria-label': label }, ...options.map(([id, text]) => h('button', {
+        type: 'button', text, 'aria-pressed': id === value ? 'true' : 'false',
+        onClick: () => { if (id !== value) setSetting({ [setting]: id }); },
+      }))));
+  }
+
+  // Everything for one period: both totals, then each group's kinds, tokens and cost.
+  function tooltipFor(row, series) {
+    const key = state.metric === 'tokens' ? 'total' : 'cost';
+    const loose = row.all.reduce((a, g) => a + Math.max(0, g.total - g.input - g.output - g.cacheWrite - g.cacheRead), 0);
+    const cell = (value, title) => h('td', { class: 'num', text: compact(value), title: title ?? full(value) });
     return [
       h('div', { class: 'tt-title', text: row.label }),
+      h('div', { class: 'tt-sum' },
+        h('span', {}, h('span', { class: 'muted', text: 'Cost ' }), h('b', { text: money(row.cost) })),
+        h('span', {}, h('span', { class: 'muted', text: 'Tokens ' }), h('b', { text: compact(row.total), title: full(row.total) }))),
       h('table', { class: 'tt' },
-        h('tbody', {},
-          ...row.parts.map((part) => h('tr', {},
-            h('td', {}, h('span', { class: `swatch ${tone(part.host)}` }), h('span', { text: part.host })),
-            h('td', { class: 'num', text: compact(part.total), title: full(part.total) }),
-            h('td', { class: 'num', text: money(part.cost) }))),
-          h('tr', { class: 'tt-total' }, h('td', { text: 'Total' }),
-            h('td', { class: 'num', text: compact(row.total) }), h('td', { class: 'num', text: money(row.cost) })))),
+        h('thead', {}, h('tr', {}, h('th', { text: GROUPS.find(([id]) => id === state.by)[1] }),
+          ...KIND_COLUMNS.map(([, text]) => h('th', { class: 'num', text })),
+          h('th', { class: key === 'total' ? 'num on' : 'num', text: 'Tokens' }),
+          h('th', { class: key === 'cost' ? 'num on' : 'num', text: 'Cost' }))),
+        h('tbody', {}, ...row.all.map((group) => h('tr', { class: group.series === OTHER ? 'folded' : null },
+          h('td', { class: 'tt-name', title: group.name },
+            h('span', { class: `swatch ${colourOf(group.series, series)}` }), h('span', { text: group.name })),
+          ...KIND_COLUMNS.map(([kind]) => cell(group[kind])),
+          cell(group.total),
+          h('td', { class: 'num', text: money(group.cost), title: `$${group.cost.toFixed(4)}` }))))),
+      row.all.some((g) => g.series === OTHER)
+        ? h('p', { class: 'tt-note', text: 'Rows in grey are folded into Other in the chart.' }) : null,
+      loose > 0
+        ? h('p', { class: 'tt-note', text: `Tokens include ${full(loose)} that ccusage counts in the total but in no kind (input, output or cache).` }) : null,
     ];
   }
 
-  function bars(rows, key, format, label) {
-    const series = rows.slice(0, CHART_MAX).reverse();
-    const max = Math.max(...series.map((r) => r[key]), 0);
+  function chart(stack, label) {
+    const key = state.metric === 'tokens' ? 'total' : 'cost';
+    const format = key === 'total' ? compact : money;
+    const rows = stack.rows.slice(0, CHART_MAX).reverse();
+    const max = Math.max(...rows.map((r) => r[key]), 0);
     const width = 600;
-    const height = 120;
-    const gap = series.length > 20 ? 2 : 4;
-    const bw = series.length ? width / series.length : width;
+    const height = 160;
+    const gap = rows.length > 20 ? 2 : 4;
+    const bw = rows.length ? width / rows.length : width;
     const tip = h('div', { class: 'tooltip', hidden: true, role: 'tooltip' });
-    const columns = series.map((row, i) => {
+    const plot = h('div', { class: 'plot' });
+    const columns = rows.map((row, i) => {
       let y = height;
       const segments = row.parts.filter((p) => p[key] > 0).map((part) => {
         const bh = max > 0 ? (part[key] / max) * (height - 2) : 0;
         y -= bh;
-        return s('rect', { x: i * bw + gap / 2, y, width: Math.max(1, bw - gap), height: Math.max(bh, 0.5), class: tone(part.host) });
+        return s('rect', { x: i * bw + gap / 2, y, width: Math.max(1, bw - gap), height: Math.max(bh, 0.5), class: colourOf(part.name, stack.series) });
       });
       const column = s('g', { class: 'col', 'data-period': row.key }, ...segments,
         s('rect', { x: i * bw, y: 0, width: bw, height, class: 'hit' }));
       column.addEventListener('mouseenter', () => {
-        tip.replaceChildren(...tooltipFor(row));
+        tip.replaceChildren(...tooltipFor(row, stack.series).filter(Boolean));
         tip.hidden = false;
-        tip.style.left = `${Math.min(Math.max(((i + 0.5) / series.length) * 100, 15), 85)}%`;
+        // Centred on the bar, but never past either edge of the chart.
+        const room = plot.clientWidth;
+        const left = ((i + 0.5) / rows.length) * room - tip.offsetWidth / 2;
+        tip.style.left = `${Math.max(0, Math.min(left, room - tip.offsetWidth))}px`;
       });
       column.addEventListener('mouseleave', () => { tip.hidden = true; });
       return column;
     });
-    const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'bars', role: 'img', 'aria-label': label }, ...columns);
+    plot.append(s('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'bars', role: 'img', 'aria-label': label }, ...columns), tip);
     return h('div', { class: 'chart' },
       h('div', { class: 'chart-head' }, h('span', { class: 'label', text: label }), h('span', { class: 'muted', text: `max ${format(max)}` })),
-      h('div', { class: 'plot' }, svg, tip),
-      h('div', { class: 'axis' }, h('span', { text: series[0]?.label ?? '' }), h('span', { text: series.at(-1)?.label ?? '' })));
+      plot,
+      h('div', { class: 'axis' }, h('span', { text: rows[0]?.label ?? '' }), h('span', { text: rows.at(-1)?.label ?? '' })));
   }
 
-  function legend(entries) {
-    return h('div', { class: 'legend' }, ...entries.map(({ host }) => h('span', { class: 'item' },
-      h('span', { class: `swatch ${tone(host)}` }), h('span', { text: host }))));
+  function legend(stack) {
+    if (stack.series.length < 2) return null;
+    return h('div', { class: 'legend' }, ...stack.series.map((name) => h('span', { class: 'item', title: name },
+      h('span', { class: `swatch ${colourOf(name, stack.series)}` }),
+      h('span', { text: name === OTHER ? `Other (${stack.folded.length})` : name }))));
+  }
+
+  function chartNotes(stack) {
+    const what = state.by === 'model' ? 'models' : 'harnesses';
+    return [
+      stack.folded.length ? h('p', { class: 'note muted', text: `Top ${TOP} ${what} by ${state.metric}; ${stack.folded.length} more are folded into Other: ${stack.folded.join(', ')}.` }) : null,
+      stack.rest ? h('p', { class: 'note muted', text: state.by === 'model'
+        ? 'Not split by model: tokens ccusage counts in a day\'s total but gives no model for (it splits models by input, output and cache only). Shown as measured, not spread over models.'
+        : 'Not split by harness: usage ccusage gave no agent row for. Shown as measured, not spread over harnesses.' }) : null,
+    ];
   }
 
   function periods(days, entries, unpriced, today) {
     const groups = groupDays(days, state.view);
     if (!groups.length) return h('p', { class: 'empty', text: 'No usage in this range.' });
-    const stacked = stackByHost(entries, state.view, state.range, today);
+    const stack = stackBy(entries.map(({ host, report }) => ({ host, report })), {
+      view: state.view, range: state.range, today, by: state.by, metric: state.metric,
+    });
     const rows = groups.slice(0, state.limit).map((g) => {
       const names = modelsByUse(g.models);
       return h('tr', {},
@@ -453,12 +523,15 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('td', { class: 'num', text: compact(g.total), title: `${full(g.total)} tokens · input ${full(g.input)} · output ${full(g.output)} · cache write ${full(g.cacheWrite)} · cache read ${full(g.cacheRead)}` }),
         h('td', { class: 'num', text: money(g.cost), title: `$${g.cost.toFixed(4)}` }));
     });
+    const metricLabel = state.metric === 'tokens' ? 'Tokens' : 'Cost (est.)';
     return h('div', { class: 'stack' },
       h('section', { class: 'card' },
-        legend(entries),
-        h('div', { class: 'charts' },
-          bars(stacked, 'total', compact, 'Tokens'),
-          bars(stacked, 'cost', money, 'Cost (est.)'))),
+        h('div', { class: 'chart-bar' },
+          segmented('Show', 'metric', METRICS),
+          segmented('Group by', 'by', GROUPS),
+          legend(stack)),
+        chart(stack, `${metricLabel} by ${state.by}`),
+        ...chartNotes(stack)),
       h('section', { class: 'card' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', { text: 'Period' }), h('th', { text: 'Models and agents' }), h('th', { class: 'num', text: 'Tokens' }), h('th', { class: 'num', text: 'Cost' }))),
         h('tbody', {}, ...rows)),
@@ -537,5 +610,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   }
 
   render();
+  ask('settings.get', {}).then((settings) => {
+    takeSettings(settings);
+    render();
+  }, () => {});
   return { render, refresh, state };
 }

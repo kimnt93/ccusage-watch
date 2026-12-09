@@ -50,7 +50,7 @@ async function realState() {
     configs[host.id] = await service.configGet({ host: host.id });
     previews[host.id] = {
       update: await service.preview({ kind: 'update', host: host.id }),
-      setup: await service.preview({ kind: 'setup', host: host.id }),
+      install: await service.preview({ kind: 'install', host: host.id }),
     };
   }
   service.close();
@@ -66,7 +66,8 @@ function stub(state, shot) {
   if (state.now) { const at = state.now; Date.now = () => at; }
   document.documentElement.className = shot.theme;
   const ERRORS = { local: 'this machine did not answer in time (600 s)', 'demo-build-box': 'ccusage not installed on build-box', 'ssh-demo-lab': 'lab-laptop is not connected' };
-  const hosts = state.hosts.map((h) => {
+  const listed = shot.missing && state.missing ? [...state.hosts, state.missing] : state.hosts;
+  const hosts = listed.map((h) => {
     if (shot.mode === 'loading') return { ...h, state: 'running', message: '', skipped: [], parts: 0, refreshedAt: null };
     if (shot.mode === 'error') return { ...h, state: 'error', message: ERRORS[h.id] ?? h.message, skipped: [], parts: 0 };
     return { ...h, parts: state.reports[h.id] ? 1 : 0 };
@@ -79,6 +80,8 @@ function stub(state, shot) {
     if (name === 'take') return { part: 0, parts: 1, text: JSON.stringify(state.reports[input.host]) };
     if (name === 'config.get') return state.configs[input.host];
     if (name === 'preview') return state.previews[input.host][input.kind];
+    if (name === 'settings.get') return { offline: Boolean(shot.offline), metric: shot.metric ?? 'cost', by: shot.by ?? 'machine' };
+    if (name === 'settings.set') return { ok: true, settings: { offline: Boolean(shot.offline), metric: shot.metric ?? 'cost', by: shot.by ?? 'machine', ...input } };
     return null;
   } } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -111,13 +114,16 @@ function stub(state, shot) {
       button('Config').click();
       await wait(200);
       if (shot.confirm) {
-        button(shot.confirm === 'update' ? 'Update ccusage' : 'Set up').click();
+        button('Update ccusage').click();
         await wait(200);
       }
     }
+    if (shot.install) {
+      button('Install ccusage').click();
+      await wait(200);
+    }
     if (shot.hover != null) {
-      const charts = document.querySelectorAll('.bars');
-      const columns = charts[shot.chart ?? 0]?.querySelectorAll('.col') ?? [];
+      const columns = document.querySelector('.bars')?.querySelectorAll('.col') ?? [];
       columns[Math.min(shot.hover, columns.length - 1)]?.dispatchEvent(new MouseEvent('mouseenter'));
     }
   });
@@ -143,15 +149,17 @@ function render(chrome, html, out, [width, height]) {
 
 const DEMO_SHOTS = [
   { name: 'cover', size: [1600, 1000], theme: 'dark', refresh: true, host: 'all', range: '365d', view: 'Weekly', hover: 40 },
-  { name: 'overview', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', hover: 24 },
+  { name: 'overview', size: [1280, 900], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', by: 'harness', metric: 'tokens', hover: 24 },
+  { name: 'models', size: [1280, 900], theme: 'dark', refresh: true, host: 'all', range: '90d', view: 'Weekly', by: 'model', hover: 11 },
   { name: 'sessions', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions', sort: ['Cost'] },
-  { name: 'light', size: [1280, 800], theme: 'light', refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 9, chart: 1 },
+  { name: 'light', size: [1280, 900], theme: 'light', refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 9 },
   { name: 'config', size: [1280, 800], theme: 'dark', refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', config: true },
-  { name: 'confirm', size: [1280, 800], theme: 'dark', refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', config: true, confirm: 'setup' },
+  { name: 'install', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true },
+  { name: 'confirm', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true, install: true },
 ];
 
-// For the owner's review: every view in both themes, the tooltip, Config, both confirmations and
-// the button's states.
+// For the owner's review: every view in both themes, the tooltip, Config, the Update and Install
+// confirmations, the Install row, Offline and the button's states.
 function designShots() {
   const shots = [];
   for (const theme of ['light', 'dark']) {
@@ -159,9 +167,17 @@ function designShots() {
       const range = view === 'Daily' ? '30d' : view === 'Weekly' ? '365d' : 'all';
       shots.push({ name: `${theme}-${view.toLowerCase()}`, size: [1280, 800], theme, refresh: true, host: 'all', range, view, sort: view === 'Sessions' ? ['Cost'] : null, hover: view === 'Sessions' ? null : 6 });
     }
+    for (const by of ['machine', 'harness', 'model']) {
+      for (const metric of ['cost', 'tokens']) {
+        shots.push({ name: `${theme}-chart-${by}-${metric}`, size: [1280, 900], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', by, metric, hover: 24 });
+      }
+    }
+    shots.push({ name: `${theme}-chart-one-host`, size: [1280, 900], theme, refresh: true, host: 'demo-build-box', range: '30d', view: 'Daily', hover: 24 });
     shots.push({ name: `${theme}-config`, size: [1280, 900], theme, refresh: true, host: 'local', range: '30d', view: 'Daily', config: true });
     shots.push({ name: `${theme}-confirm-update`, size: [1280, 800], theme, refresh: true, host: 'demo-build-box', view: 'Daily', config: true, confirm: 'update' });
-    shots.push({ name: `${theme}-confirm-setup`, size: [1280, 800], theme, refresh: true, host: 'demo-build-box', view: 'Daily', config: true, confirm: 'setup' });
+    shots.push({ name: `${theme}-install-row`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true });
+    shots.push({ name: `${theme}-install-confirm`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true, install: true });
+    shots.push({ name: `${theme}-offline-on`, size: [1280, 400], theme, refresh: false, offline: true });
     shots.push({ name: `${theme}-button-idle`, size: [1280, 400], theme, refresh: false });
     shots.push({ name: `${theme}-button-loading`, size: [1280, 400], theme, refresh: true, mode: 'loading' });
     shots.push({ name: `${theme}-button-error`, size: [1280, 400], theme, refresh: true, mode: 'error' });
@@ -173,13 +189,12 @@ function realShots(state) {
   const shots = [];
   for (const theme of ['light', 'dark']) {
     shots.push({ name: `all-${theme}-daily-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: '30d', view: 'Daily', hover: 29 });
-    shots.push({ name: `all-${theme}-monthly-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 99, chart: 1 });
+    shots.push({ name: `all-${theme}-monthly-tooltip`, size: [1280, 800], theme, refresh: true, host: 'all', range: 'all', view: 'Monthly', hover: 99, metric: 'tokens', by: 'model' });
   }
   for (const host of state.hosts) {
     if (!state.reports[host.id]) continue;
     const slug = host.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
     shots.push({ name: `${slug}-config`, size: [1280, 900], theme: 'dark', refresh: true, host: host.id, range: '30d', view: 'Daily', config: true });
-    shots.push({ name: `${slug}-confirm-setup`, size: [1280, 800], theme: 'dark', refresh: true, host: host.id, range: '30d', view: 'Daily', config: true, confirm: 'setup' });
   }
   shots.push({ name: 'sessions-dark', size: [1280, 800], theme: 'dark', refresh: true, view: 'Sessions' });
   return shots;

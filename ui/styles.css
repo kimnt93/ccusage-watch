@@ -21,9 +21,11 @@
   --radius: var(--orca-radius, .625rem);
   --sans: var(--orca-font-sans, "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   --mono: var(--orca-font-mono, "SF Mono", SFMono-Regular, ui-monospace, "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace);
-  /* Orca does not pass its chart colours to plugin frames, so hosts use this fixed palette,
-     checked for contrast on Orca's light and dark card colours. */
-  --s0: #2563eb; --s1: #d97706; --s2: #0d9488; --s3: #c026d3; --s4: #65a30d;
+  /* Orca does not pass its chart colours to plugin frames, so groups use this fixed palette,
+     checked for contrast on Orca's light and dark card colours. --so is Other, --sr what ccusage
+     did not split. */
+  --s0: #2563eb; --s1: #d97706; --s2: #0d9488; --s3: #c026d3; --s4: #65a30d; --s5: #7c3aed;
+  --so: #a3a3a3; --sr: #d4d4d4;
   color-scheme: light;
 }
 :root.dark {
@@ -44,7 +46,8 @@
   --border: var(--orca-border, #ffffff12);
   --input: var(--orca-input, #ffffff26);
   --ring: var(--orca-ring, #737373);
-  --s0: #60a5fa; --s1: #fbbf24; --s2: #2dd4bf; --s3: #e879f9; --s4: #a3e635;
+  --s0: #60a5fa; --s1: #fbbf24; --s2: #2dd4bf; --s3: #e879f9; --s4: #a3e635; --s5: #a78bfa;
+  --so: #737373; --sr: #525252;
   color-scheme: dark;
 }
 
@@ -112,7 +115,7 @@ select option { background: var(--card); color: var(--card-fg); }
   background: transparent; border: 1px solid transparent;
   border-radius: calc(var(--radius) - 4px); cursor: pointer;
 }
-.tabs button[aria-selected="true"] { color: var(--fg); background: var(--bg); border-color: var(--border); }
+.tabs button[aria-selected="true"], .seg button[aria-pressed="true"] { color: var(--fg); background: var(--bg); border-color: var(--border); }
 
 .hosts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .host { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
@@ -146,29 +149,39 @@ select option { background: var(--card); color: var(--card-fg); }
 }
 .badge.warn { background: transparent; color: var(--destructive); border: 1px solid var(--destructive); }
 
-.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; margin-bottom: 8px; }
-.legend .item { display: inline-flex; align-items: center; gap: 6px; }
+.chart-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; margin-bottom: 12px; }
+.seg-field { display: flex; flex-direction: column; gap: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; flex: 1 1 260px; justify-content: flex-end; padding-bottom: 5px; }
+.legend .item { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; }
+.legend .item span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--muted-fg); }
 .legend .swatch { margin-right: 0; }
-.s0 { --c: var(--s0); } .s1 { --c: var(--s1); } .s2 { --c: var(--s2); } .s3 { --c: var(--s3); } .s4 { --c: var(--s4); }
+.s0 { --c: var(--s0); } .s1 { --c: var(--s1); } .s2 { --c: var(--s2); } .s3 { --c: var(--s3); } .s4 { --c: var(--s4); } .s5 { --c: var(--s5); }
+.so { --c: var(--so); } .sr { --c: var(--sr); }
 .swatch[class*=" s"], .host[data-state="ok"] .dot[class*=" s"] { background: var(--c); }
+.swatch { flex: none; }
 .plot { position: relative; }
 .tooltip {
-  position: absolute; top: 4px; transform: translateX(-50%); z-index: 2; pointer-events: none;
-  min-width: 200px; padding: 8px 10px;
+  position: absolute; top: 4px; z-index: 2; pointer-events: none;
+  min-width: 220px; max-width: 100%; padding: 10px 12px;
   background: var(--popover, var(--card)); color: var(--card-fg);
   border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);
   box-shadow: 0 4px 16px rgb(0 0 0 / .16); font-size: 12px;
 }
-.tt-title { font-weight: 600; margin-bottom: 4px; }
-.tooltip table { font-size: 12px; }
-.tooltip td { padding: 2px 0; border: 0; white-space: nowrap; }
-.tooltip td + td { padding-left: 12px; }
+.tt-title { font-weight: 600; margin-bottom: 2px; }
+.tt-sum { display: flex; gap: 16px; margin-bottom: 6px; }
+.tt-sum b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tooltip table { font-size: 12px; width: auto; }
+.tooltip th { padding: 2px 0 4px; font-weight: 500; font-size: 11px; color: var(--muted-fg); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tooltip th.on { color: var(--fg); }
+.tooltip td { padding: 2px 0; border: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tooltip td + td, .tooltip th + th { padding-left: 14px; }
 .tooltip tbody tr:hover { background: none; color: inherit; }
-.tt-total td { border-top: 1px solid var(--border); padding-top: 4px; font-weight: 600; }
+.tooltip tr.folded td { color: var(--muted-fg); }
+.tt-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.tt-note { margin: 6px 0 0; font-size: 11px; color: var(--muted-fg); max-width: 520px; white-space: normal; }
 .chart-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px; }
-.bars { display: block; width: 100%; height: 140px; }
+.bars { display: block; width: 100%; height: 200px; }
 .bars rect { fill: var(--c, var(--primary)); }
 .bars rect.hit { fill: transparent; }
 .bars .col:hover rect:not(.hit) { opacity: .75; }
@@ -213,10 +226,12 @@ input:not([type]), input[type="text"] {
 }
 fieldset { grid-column: 1 / -1; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); min-width: 0; }
 legend { padding: 0 6px 0 0; font-size: 12px; color: var(--muted-fg); }
-.envs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; }
 .agents-pick { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .check input { accent-color: var(--primary); }
+.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted-fg); cursor: pointer; }
+.switch input { margin: 0; accent-color: var(--primary); }
+.switch:has(input:disabled) { opacity: .5; cursor: default; }
 .cgrid > .row { grid-column: 1 / -1; }
 .scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .45); display: grid; place-items: center; z-index: 10; }
 .dialog {

@@ -14,7 +14,7 @@ import { loadScript, typed } from '../lib/scripts.js';
 import { normalize } from '../lib/report.js';
 import { message, parseHosts } from '../lib/service.js';
 import {
-  folderName, groupDays, inRange, stackByHost, mergeReports, monthOf, periodLabel, sortSessions, sumRows,
+  folderName, groupDays, inRange, OTHER, stackBy, mergeReports, monthOf, periodLabel, sortSessions, sumRows,
   topModel, weekOf,
 } from '../ui/group.js';
 import { ccusageOutput } from './fixtures.js';
@@ -206,19 +206,66 @@ test('hosts and workspaces are read defensively', () => {
   assert.equal(pickWorktree([{ worktreeId: '-x', hostId: 'local' }], 'local'), null);
 });
 
-test('bars stack by host, keep each host\'s colour slot, and fill empty days', () => {
-  const day = (date, total, cost) => ({ date, input: total, output: 0, cacheWrite: 0, cacheRead: 0, total, cost, models: {}, agents: [] });
-  const rows = stackByHost([
+const day = (date, total, cost, extra = {}) => ({ date, input: total, output: 0, cacheWrite: 0, cacheRead: 0, total, cost, models: {}, agents: [], ...extra });
+const today = '2026-12-05';
+const sum = (parts, key) => parts.reduce((a, p) => a + p[key], 0);
+
+test('bars stack by machine, keep each host in the series, and fill empty days', () => {
+  const { rows, series, folded, rest } = stackBy([
     { host: 'a', report: { days: [day('2026-12-01', 10, 1), day('2026-12-04', 5, 0.5)] } },
     { host: 'b', report: { days: [day('2026-12-04', 7, 2)] } },
-  ], 'daily', 'all', new Date(2026, 11, 5));
-  assert.deepEqual(rows.map((r) => [r.key, r.total, r.parts.map((p) => `${p.host}${p.index}:${p.total}`)]), [
-    ['2026-12-04', 12, ['a0:5', 'b1:7']],
+  ], { view: 'daily', range: 'all', today, by: 'machine', metric: 'cost' });
+  assert.deepEqual(rows.map((r) => [r.key, r.total, r.parts.map((p) => `${p.name}:${p.total}`)]), [
+    ['2026-12-04', 12, ['b:7', 'a:5']],
     ['2026-12-03', 0, []],
     ['2026-12-02', 0, []],
-    ['2026-12-01', 10, ['a0:10']],
+    ['2026-12-01', 10, ['a:10']],
   ]);
   assert.equal(rows[0].cost, 2.5);
-  const months = stackByHost([{ host: 'a', report: { days: [day('2026-11-30', 1, 0), day('2026-12-01', 2, 0)] } }], 'monthly', 'all', new Date(2026, 11, 5));
-  assert.deepEqual(months.map((r) => [r.key, r.total]), [['2026-12', 2], ['2026-11', 1]]);
+  assert.deepEqual(series, ['b', 'a'], 'ranked by cost over the range');
+  assert.deepEqual([folded, rest], [[], null]);
+  const months = stackBy([{ host: 'a', report: { days: [day('2026-11-30', 1, 0), day('2026-12-01', 2, 0)] } }], { view: 'monthly', range: 'all', today, by: 'machine', metric: 'tokens' });
+  assert.deepEqual(months.rows.map((r) => [r.key, r.total]), [['2026-12', 2], ['2026-11', 1]]);
+});
+
+test('harness and model bars use ccusage\'s own per-agent and per-model figures, and add up to the day', () => {
+  const report = normalize(ccusageOutput());
+  const at = (by) => stackBy([{ host: 'a', report }], { view: 'daily', range: 'all', today, by, metric: 'tokens' })
+    .rows.find((r) => r.key === '2026-11-03');
+  const harness = at('harness');
+  assert.deepEqual(harness.all.map((g) => [g.name, g.input, g.output, g.cacheWrite, g.cacheRead, g.total, g.cost]), [
+    ['claude', 5, 5, 5, 100, 115, 0.25],
+    ['codex', 1, 2, 3, 4, 17, 0.5],
+  ], 'codex\'s total holds 7 tokens that are in no kind, as ccusage gives it');
+  assert.equal(sum(harness.parts, 'total'), harness.total);
+  const model = at('model');
+  assert.deepEqual(model.all.map((g) => [g.name, g.total, g.cost]), [
+    ['model-a', 115, 0.25], ['model-b', 10, 0.5], ['not split by model', 7, 0],
+  ], 'a model has no total of its own: the 7 tokens outside every kind stay apart');
+  assert.equal(sum(model.parts, 'total'), model.total);
+  assert.equal(sum(model.parts, 'cost'), model.cost);
+});
+
+test('past six groups, the rest fold into Other by the chosen metric, and the tooltip keeps each one', () => {
+  // Eight models: m0 has the most tokens, m7 the highest cost.
+  const byModel = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`m${i}`, [0, 0, 0, 100 - i * 10, 100 - i * 10, i + 1]]));
+  const total = sum(Object.values(byModel).map(([, , , , t, c]) => ({ t, c })), 't');
+  const cost = sum(Object.values(byModel).map(([, , , , t, c]) => ({ t, c })), 'c');
+  const report = { days: [day('2026-12-01', total, cost, { cacheRead: total, input: 0, byModel })] };
+  const tokens = stackBy([{ host: 'a', report }], { view: 'daily', range: 'all', today, by: 'model', metric: 'tokens' });
+  assert.deepEqual(tokens.series, ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', OTHER]);
+  assert.deepEqual(tokens.folded, ['m6', 'm7']);
+  const other = tokens.rows[0].parts.find((p) => p.name === OTHER);
+  assert.deepEqual([other.total, other.cost], [40 + 30, 7 + 8]);
+  assert.equal(tokens.rows[0].all.length, 8);
+  assert.deepEqual(tokens.rows[0].all.filter((g) => g.series === OTHER).map((g) => g.name), ['m6', 'm7']);
+  assert.equal(tokens.rest, null, 'nothing left over: no "not split" part');
+
+  const byCost = stackBy([{ host: 'a', report }], { view: 'daily', range: 'all', today, by: 'model', metric: 'cost' });
+  assert.deepEqual(byCost.series, ['m7', 'm6', 'm5', 'm4', 'm3', 'm2', OTHER]);
+  assert.deepEqual(byCost.folded, ['m1', 'm0']);
+  assert.deepEqual(byCost.rows[0].all.map((g) => g.name), ['m7', 'm6', 'm5', 'm4', 'm3', 'm2', 'm1', 'm0'], 'sorted by the metric');
+
+  const six = { days: [day('2026-12-01', 6, 6, { byModel: Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`m${i}`, [1, 0, 0, 0, 1, 1]])) })] };
+  assert.deepEqual(stackBy([{ host: 'a', report: six }], { view: 'daily', range: 'all', today, by: 'model', metric: 'cost' }).folded, [], 'six fit');
 });

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, statSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,7 +116,7 @@ test('Refresh loads every host, matches ccusage totals and closes every terminal
   assert.equal(terminals(log, 'create')[0].argv[terminals(log, 'create')[0].argv.indexOf('--worktree') + 1], 'id:repo-1::/srv/demo/main');
   const ccusage = log.filter((c) => c.tool === 'ccusage');
   assert.equal(ccusage.length, 2, 'once here and once on farm');
-  for (const call of ccusage) assert.deepEqual(call.argv, ['daily', '--json', '--offline', '--sections', 'daily,session', '--by-agent']);
+  for (const call of ccusage) assert.deepEqual(call.argv, ['daily', '--json', '--sections', 'daily,session', '--by-agent']);
   // Nothing more happens once the refresh is over.
   const settled = calls().length;
   await sleep(300);
@@ -338,35 +338,15 @@ test('Update and Set up are refused while a refresh runs, and a refresh while th
   await done();
 });
 
-test('Set up writes exactly the wrapper shown in the confirmation, and leaves a foreign file alone', async (t) => {
-  const { handlers, done, home } = await refreshed(t, {});
-  const saved = await handlers['config.save']({ host: 'env-farm', config: { tz: 'Europe/Berlin', env: { PI_AGENT_DIR: '$HOME/.pi/agent' } } });
-  assert.equal(saved.ok, true);
-  const preview = await handlers.preview({ kind: 'setup', host: 'env-farm' });
-  assert.equal(preview.title, 'Write the ccusage wrapper on farm?');
-  assert.match(preview.command, /^export TZ="\$\{TZ:-Europe\/Berlin\}"$/m);
-  handlers.run({ token: preview.token });
-  const status = await done();
-  assert.match(hostOf(status, 'env-farm').message, /^wrapper written to ~\/\.local\/bin\/ccusage on farm/);
-  const dest = join(home, '.local', 'bin', 'ccusage');
-  assert.equal(readFileSync(dest, 'utf8'), preview.command);
-  assert.equal(statSync(dest).mode & 0o777, 0o755);
-
-  writeFileSync(dest, '#!/bin/sh\necho mine\n');
-  handlers.run({ token: (await handlers.preview({ kind: 'setup', host: 'env-farm' })).token });
-  assert.equal(hostOf(await done(), 'env-farm').message, 'farm already has ~/.local/bin/ccusage, not written by ccusage-watch; it was left as it is');
-  assert.equal(readFileSync(dest, 'utf8'), '#!/bin/sh\necho mine\n');
-});
-
 test('Config is checked before it is stored, and a skipped agent is left out of the load', async (t) => {
   const { handlers, calls, done, take, stored } = await worker(t);
-  for (const config of [{ tz: 'UTC; reboot' }, { folder: '/srv/$(id)' }, { env: { PATH: '/tmp' } }, { skip: ['nope'] }, { ccusage: '`id`' }]) {
+  for (const config of [{ folder: '/srv/$(id)' }, { skip: ['nope'] }, { ccusage: '`id`' }]) {
     assert.equal((await handlers['config.save']({ host: 'local', config })).ok, false, JSON.stringify(config));
   }
   assert.equal(stored.size, 0);
   await assert.rejects(() => handlers['config.save']({ host: '--x', config: {} }));
-  assert.equal((await handlers['config.save']({ host: 'local', config: { skip: ['antigravity'] } })).ok, true);
-  assert.deepEqual(stored.get('hosts'), { local: { ccusage: '', folder: '', env: {}, tz: '', skip: ['antigravity'] } });
+  assert.equal((await handlers['config.save']({ host: 'local', config: { skip: ['antigravity'], tz: 'UTC', env: { PATH: '/tmp' } } })).ok, true);
+  assert.deepEqual(stored.get('hosts'), { local: { ccusage: '', folder: '', skip: ['antigravity'] } }, 'fields 1.0.1 no longer has are not stored');
   const got = await handlers['config.get']({ host: 'local' });
   assert.deepEqual(got.config.skip, ['antigravity']);
   assert.equal(got.version, '20.0.49');
@@ -374,6 +354,47 @@ test('Config is checked before it is stored, and a skipped agent is left out of 
   const status = await done();
   assert.deepEqual(take(status, 'local').skipped, [{ agent: 'antigravity', reason: 'left out in Config' }]);
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [true]);
+});
+
+test('Offline adds --offline to the next load on every host; off (the default) leaves it out', async (t) => {
+  const { handlers, calls, done, stored } = await worker(t);
+  assert.deepEqual(await handlers['settings.get'](), { offline: false, metric: 'cost', by: 'machine' }, 'the defaults');
+  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: true, settings: { offline: true, metric: 'cost', by: 'machine' } });
+  assert.deepEqual(stored.get('settings'), { offline: true, metric: 'cost', by: 'machine' });
+  handlers.refresh({ host: 'all' });
+  assert.equal((await done()).offline, true);
+  const on = calls().filter((c) => c.tool === 'ccusage');
+  assert.equal(on.length, 2);
+  for (const call of on) assert.equal(call.argv.at(-1), '--offline');
+
+  assert.equal((await handlers['settings.set']({ offline: false })).ok, true);
+  handlers.refresh({ host: 'all' });
+  assert.equal((await done()).offline, false);
+  const off = calls().filter((c) => c.tool === 'ccusage').slice(2);
+  assert.equal(off.length, 2);
+  for (const call of off) assert.ok(!call.argv.includes('--offline'));
+});
+
+test('settings take only known values, Offline cannot change while a job runs, and a failed read means the defaults', async (t) => {
+  const { handlers, done, stored } = await worker(t);
+  for (const bad of [{ offline: 'true' }, { offline: 1 }, { offline: null }, { metric: 'tokens ' }, { by: 'host' }, { metric: {} }]) {
+    await assert.rejects(() => handlers['settings.set'](bad), /must be/, JSON.stringify(bad));
+  }
+  assert.equal(stored.has('settings'), false);
+  assert.deepEqual(await handlers['settings.set']({ metric: 'tokens', by: 'model' }), { ok: true, settings: { offline: false, metric: 'tokens', by: 'model' } });
+  handlers.refresh({ host: 'local' });
+  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: false, refused: 'busy', settings: { offline: false, metric: 'tokens', by: 'model' } });
+  assert.equal((await handlers['settings.set']({ by: 'harness' })).ok, true, 'the chart switches still work during a load');
+  await done();
+  assert.equal(stored.get('settings').offline, false);
+  stored.set('settings', { offline: 'yes', metric: 'bytes', by: 'harness' });
+  assert.deepEqual(await handlers['settings.get'](), { offline: false, metric: 'cost', by: 'harness' }, 'anything unexpected is the default');
+
+  const { createService } = await import('../lib/service.js');
+  const broken = createService({ storage: { get: async () => { throw new Error('storage down'); }, set: async () => {} } });
+  t.after(() => broken.close());
+  assert.deepEqual(await broken.settingsGet(), { offline: false, metric: 'cost', by: 'machine' });
+  await assert.rejects(() => broken.settingsSet({ colour: 'red' }), /unknown setting/);
 });
 
 function findChrome() {
@@ -417,14 +438,27 @@ addEventListener('load', () => {
   assert.doesNotMatch(dom, /<img/);
 });
 
-test('the page asks the worker nothing on open, and disables Refresh while one runs', async (t) => {
+test('the page only reads the stored switches on open, and disables Refresh and Offline while one runs', async (t) => {
   const chrome = findChrome();
   if (!chrome) return t.skip('no headless Chrome');
   const bridge = `<script>
 let calls = [];
-window.orca = { plugin: { request: async (name) => { calls.push(name); return { job: 1, running: true, startedAt: 1, hosts: [{ id: 'local', name: 'this machine', state: 'running', parts: 0 }], known: [] }; } } };
+let sent = null;
+window.orca = { plugin: { request: async (name, input) => {
+  calls.push(name);
+  if (name === 'settings.get') return { offline: true, metric: 'cost', by: 'machine' };
+  if (name === 'settings.set') { sent = input; return { ok: true, settings: { offline: input.offline, metric: 'cost', by: 'machine' } }; }
+  return { job: 1, running: true, startedAt: 1, hosts: [{ id: 'local', name: 'this machine', state: 'running', parts: 0 }], known: [] };
+} } };
+const offline = () => document.querySelector('.switch input');
 addEventListener('load', () => setTimeout(() => {
-  document.body.dataset.before = String(calls.length);
+  document.body.dataset.before = calls.join(',');
+  document.body.dataset.stored = String(offline().checked);
+  offline().click();
+}, 500));
+addEventListener('load', () => setTimeout(() => {
+  document.body.dataset.sent = JSON.stringify(sent);
+  document.body.dataset.after = String(offline().checked);
   const button = document.querySelector('.btn.primary');
   button.click();
   button.click();
@@ -434,14 +468,19 @@ addEventListener('load', () => setTimeout(() => {
     document.body.dataset.disabled = String(now.disabled);
     document.body.dataset.label = now.textContent;
     document.body.dataset.spin = String(!!now.querySelector('.spin'));
+    document.body.dataset.switch = String(offline().disabled);
   }, 300);
-}, 500));
+}, 700));
 </script>`;
   const dir = scratch(t);
   const file = join(dir, 'page.html');
   writeFileSync(file, page().replace('<head>', `<head>\n${bridge}`));
   const dom = execFileSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=2000', '--dump-dom', `file://${file}`], { encoding: 'utf8', timeout: 60_000 });
-  assert.match(dom, /data-before="0"/);
+  assert.match(dom, /data-before="settings.get"/, 'nothing but the stored switches is read on open');
+  assert.match(dom, /data-stored="true"/);
+  assert.match(dom, /data-sent="\{&quot;offline&quot;:false\}"/);
+  assert.match(dom, /data-after="false"/);
+  assert.match(dom, /data-switch="true"/, 'Offline is disabled while a load runs');
   assert.match(dom, /data-refreshes="1"/);
   assert.match(dom, /data-disabled="true"/);
   assert.match(dom, /data-label="Refreshing"/);
@@ -472,6 +511,7 @@ window.orca = { plugin: { request: async (name, input) => {
   if (name === 'config.get') return config;
   if (name === 'preview') return preview;
   if (name === 'run') return { refused: 'not_confirmed' };
+  if (name === 'settings.set') { calls.push(JSON.stringify(input)); return { ok: true, settings: { offline: false, metric: 'cost', by: 'machine', ...input } }; }
   return status;
 } } };
 const mark = (k, v) => { document.body.dataset[k] = String(v); };
@@ -486,6 +526,20 @@ addEventListener('load', () => {
     mark('tip', document.querySelector('.tooltip:not([hidden])')?.textContent ?? 'none');
     mark('legend', document.querySelector('.legend')?.textContent ?? 'none');
     mark('segments', col.querySelectorAll('rect:not(.hit)').length);
+    mark('pressed', [...document.querySelectorAll('.seg button[aria-pressed="true"]')].map((b) => b.textContent).join('/'));
+    button('Tokens').click();
+    button('Harness').click();
+    mark('harness', document.querySelector('.legend')?.textContent ?? 'none');
+    mark('label2', document.querySelector('.chart-head .label')?.textContent);
+    mark('saved', calls.filter((c) => c.startsWith('{')).join(' '));
+    document.querySelector('.bars .col').dispatchEvent(new MouseEvent('mouseenter'));
+    const tip = document.querySelector('.tooltip:not([hidden])');
+    mark('htip', tip?.textContent ?? 'none');
+    const plot = document.querySelector('.plot').getBoundingClientRect();
+    const box = tip.getBoundingClientRect();
+    mark('inside', box.left >= plot.left - 0.5 && box.right <= plot.right + 0.5);
+    button('Cost').click();
+    button('Machine').click();
     const [hostSelect, rangeSelect] = document.querySelectorAll('.controls select');
     rangeSelect.value = '30d'; rangeSelect.dispatchEvent(new Event('change'));
     tab('Sessions').click();
@@ -510,8 +564,16 @@ addEventListener('load', () => {
   writeFileSync(file, page().replace('<head>', `<head>\n${bridge}`));
   const dom = execFileSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=4000', '--dump-dom', `file://${file}`], { encoding: 'utf8', timeout: 60_000 });
   const data = (k) => dom.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
-  assert.match(data('tip'), /this machine.*farm.*Total/s);
-  assert.match(data('legend'), /this machine.*farm/);
+  assert.match(data('tip'), /^Nov 2026Cost \$8\.50Tokens 3\.0kMachineInputOutputCache writeCache readTokensCost(farm|this machine)/);
+  assert.doesNotMatch(data('tip'), /null|undefined|NaN/);
+  assert.match(data('tip'), /Tokens include 14 that ccusage counts in the total but in no kind/);
+  assert.equal(data('pressed'), 'Cost/Machine', 'the defaults');
+  assert.match(data('harness'), /claude.*codex/s);
+  assert.equal(data('label2'), 'Tokens by harness');
+  assert.equal(data('saved'), '{&quot;metric&quot;:&quot;tokens&quot;} {&quot;by&quot;:&quot;harness&quot;}');
+  assert.match(data('htip'), /Harness.*claude/s);
+  assert.equal(data('inside'), 'true', 'the tooltip stays inside the chart');
+  assert.deepEqual(data('legend').match(/farm|this machine/g).sort(), ['farm', 'this machine']);
   assert.equal(data('segments'), '2');
   assert.equal(data('sessions'), 'all/all');
   assert.equal(data('dialog'), 'Install ccusage 20.0.49 on farm?');
