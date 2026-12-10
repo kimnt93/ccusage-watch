@@ -13,7 +13,7 @@ import { extract } from '../lib/extract.js';
 import { pickWorktree } from '../lib/remote.js';
 import { loadScript, typed } from '../lib/scripts.js';
 import { normalize } from '../lib/report.js';
-import { message } from '../lib/service.js';
+import { message, scrub } from '../lib/service.js';
 import { parseNodes } from '../lib/hosts.js';
 import { findOrca } from '../lib/orca.js';
 import {
@@ -358,4 +358,20 @@ test('past six groups, the rest fold into Other by the chosen metric, and the to
 
   const six = { days: [day('2026-12-01', 6, 6, { byModel: Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`m${i}`, [1, 0, 0, 0, 1, 1]])) })] };
   assert.deepEqual(stackBy([{ host: 'a', report: six }], { view: 'daily', range: 'all', today, by: 'model', metric: 'cost' }).folded, [], 'six fit');
+});
+
+test('npm error text shown to the person has no credentials, and is cut short', () => {
+  const lines = [
+    'Authorization: Bearer abc123def456', '_auth = dXNlcjpwYXNzd29yZA==', '//reg.example/:_authToken=npm_0123456789abcdefghijklmnop',
+    'request to https://user:hunter2@reg.example/x failed', 'x-api-key: sk-live-abc', 'path /home/someone/.npm/_logs/x.log',
+  ];
+  const text = scrub(lines.join('\n'), 1000);
+  for (const secret of ['abc123def456', 'dXNlcjpwYXNz', 'npm_0123456789', 'hunter2', 'sk-live-abc', 'someone']) {
+    assert.ok(!text.includes(secret), `${secret} must not show`);
+  }
+  assert.match(text, /~\/\.npm\/_logs\/x\.log/, 'the rest of the line stays');
+  assert.equal(scrub('x'.repeat(1000)).length <= 300, true);
+  const started = Date.now();
+  scrub('token'.repeat(2000));
+  assert.ok(Date.now() - started < 200, 'no slow pattern on hostile text');
 });
