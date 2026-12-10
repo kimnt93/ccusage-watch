@@ -176,7 +176,7 @@ function stub(state, shot) {
       }
     }
     if (shot.install) {
-      button('Install ccusage').click();
+      [...document.querySelectorAll('.host button')].find((b) => b.textContent === 'Install ccusage').click();
       await wait(200);
     }
     if (shot.hover != null) {
@@ -227,6 +227,9 @@ const DEMO_SHOTS = [
   { name: 'install', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true },
   { name: 'loading', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', mode: 'partial' },
   { name: 'confirm', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', missing: true, install: true },
+  { name: 'servers', size: [1280, 1000], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', multi: true, pick: 'all', flow: 'update-run', batch: 'running' },
+  { name: 'confirm-batch', size: [1280, 1000], theme: 'light', refresh: true, host: 'all', range: '30d', view: 'Daily', multi: true, pick: 'all', flow: 'update', batch: 'running' },
+  { name: 'install-fix', size: [1280, 800], theme: 'dark', refresh: true, host: 'all', range: '30d', view: 'Daily', multi: true, pick: ['spare-box'], flow: 'install-run', batch: 'fix' },
 ];
 
 // For the owner's review: every view in both themes, the tooltip, Config, the Update and Install
