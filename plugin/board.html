@@ -802,7 +802,7 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
     try {
       const infos = await Promise.all(keys.map((host) => ask('config.get', { host })));
       if (keys.join() !== targets().join()) return;
-      state.config = { keys, infos, agents: infos[0].agents, version: infos[0].version };
+      state.config = { infos, agents: infos[0].agents, version: infos[0].version };
     } catch {
       state.configNote = 'The stored Config could not be read.';
     }
