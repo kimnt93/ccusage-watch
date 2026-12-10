@@ -29,7 +29,7 @@ All images in this README are drawn from invented demo data.
   **Install ccusage** button on its row (below).
 - **Offline**, next to Refresh, makes ccusage use its cached prices instead of fetching them.
 - Cost is ccusage's own estimate, labelled as such. It is not a bill.
-- Per-host **Config** and an **Update ccusage** button that changes a host only after you confirm.
+- Per-host **Config**, an **Install ccusage** button and an **Update ccusage** button. Each works on one server or on several ticked ones (or **All servers**) and changes hosts only after you confirm, once for the whole batch.
 - Follows Orca's light and dark theme. Built for a wide panel or editor tab (760 px and up).
 
 | | |
@@ -75,8 +75,9 @@ servers through Orca terminals. It works on macOS and Linux.
 3. Above the chart, pick **Show** (Cost or Tokens) and **Group by** (Machine, Harness or Model).
    These also run nothing, and are kept for next time.
 4. Hover a bar for everything in that period.
-5. To change how a host is read, pick it and press **Config** (see below). Saved values are used
-   from the next Refresh.
+5. To change how hosts are read, tick one or more servers in the list (or **All servers**) and press
+   **Config** (see below); with nothing ticked, Config uses the host picked in the Host list. Saved
+   values are used from the next Refresh.
 
 A failed refresh shows **Retry**. Results stay in the worker's memory until they are taken by the
 panel, and are dropped two minutes after the refresh ends or when the plugin stops.
@@ -134,8 +135,14 @@ Machine.
 
 ## Config
 
-Per host, kept in the plugin's own storage on the Orca host (`storage:own`). Empty fields mean the
-default the plugin detects.
+Per host, kept in the plugin's own storage on the Orca host (`storage:own`), each under its own host
+key. Empty fields mean the default the plugin detects.
+
+With several servers ticked, the Config form shows what they share. A field whose value differs
+shows **differs** (or a box with a dash for an agent ticked on some servers only) and keeps each
+server's own value unless you change it. **Save** checks every server's values first and stores
+them for all of them or for none. A server that was not reached at the last Refresh can still have
+its Config edited: only Install and Update skip it.
 
 | Field | Default | Used as |
 |---|---|---|
@@ -165,16 +172,55 @@ the check). The script reaches the terminal base64-encoded, so the terminal only
 
 ## Install and Update ccusage
 
-Both run only after you confirm a dialog that shows the exact command, are disabled while any
-refresh or other change runs, and never run on their own. The worker refuses them without a fresh,
-single-use confirmation from that dialog, and runs one job at a time.
+Both run only after you confirm one dialog, and are disabled while any refresh or other change runs.
+The worker refuses them without a fresh, single-use confirmation from that dialog, and runs one job
+at a time: a batch over several servers is one job.
 
-- **Install ccusage** is on the row of a host where the last Refresh found no ccusage. It is not
-  shown for a host that cannot be reached, has no project folder, or did not answer. If the host has
-  no `npm` or no `node`, the row says so and shows no button. It asks
-  *Install ccusage 20.0.49 on &lt;host&gt;?*, runs `npm install -g 'ccusage@20.0.49'` and
-  `ccusage --version` on that host, keeps the version line on the row, then loads that host once.
-- **Update ccusage** (in Config) runs the same install on the selected host, without the load.
+**Which servers.** Tick servers in the list (or **All servers**) and press **Install ccusage on
+selected**, or open **Config** and press **Update ccusage … on N servers**. A server that was not
+connected at the last Refresh (no answer in time, no project folder to start a terminal in, a
+project folder in Config that is not a workspace there, a failed or cancelled load) cannot be
+ticked, is never touched, and is listed as skipped with the reason in the dialog and in the
+results. The button on a row (shown where the last Refresh found no ccusage, npm and node) is the
+same thing for that one server.
+
+**The confirmation** shows every server it will touch with the exact commands for it, and the
+servers it will skip. One Confirm starts the whole batch. Each server then runs on its own, in its
+own Orca terminal, within its own limit of 10 minutes; one that is slow or fails holds nothing up.
+**Cancel** next to Refresh stops the servers still working (their terminals are closed, which also
+ends an npm install that was running there) and keeps the ones already done. The results card shows
+one line per server: done, failed with the reason, cancelled or skipped.
+
+**Install** is Update for a server whose last Refresh found no ccusage, followed by one load of
+that server; it is skipped on a server that already has ccusage ("use Update"). **Update** runs the
+same install on the ticked servers without the load.
+
+**Which npm command runs** is decided on each server, never with sudo, a password or a changed
+permission. The script asks `npm prefix -g` for npm's global folder, and checks that this user can
+write the folder, its `lib/node_modules` and its `bin`:
+
+- Writable: `npm install -g 'ccusage@20.0.49'`, as npm does by default.
+- Not writable (for example the prefix is `/usr`, which fails with `EACCES mkdir
+  /usr/lib/node_modules/ccusage`): `npm install -g --prefix "$HOME/.local" 'ccusage@20.0.49'`.
+  This writes only under `~/.local` of the user who runs it: `~/.local/lib/node_modules/ccusage`
+  and a link `~/.local/bin/ccusage`.
+- If npm cannot tell its prefix, the first command runs and npm's own error shows.
+
+The dialog shows both commands and this rule, since the folder can only be checked on the server.
+The result line says which was used, for example *npm prefix /usr is not writable, installed to
+~/.local instead*, and on a failure shows npm's own error text, trimmed to a few lines. Credentials
+npm echoes (tokens, passwords, a login in a URL, long keys) and home folders are replaced before
+anything is shown.
+
+**ccusage is found in `~/.local/bin` on every host.** Every script the plugin runs on a host starts
+with `export PATH="$HOME/.local/bin:$PATH"` itself (it runs under `bash` from an Orca terminal, so
+it never depends on the login shell, its profile files or fish), and the check after an install,
+`ccusage --version`, runs with that same PATH as the load. On this machine the worker looks in
+`~/.local/bin` first as well. A successful install is therefore found by the next load, and a copy
+in `~/.local/bin` comes before an older one elsewhere on PATH. That folder is on PATH only inside
+the plugin's own calls; add it to your shell's PATH if you also want to run `ccusage` yourself.
+After an install the result is checked: if `ccusage --version` does not say the installed version,
+the line says so and shows what it printed.
 
 **npm contacts the npm registry from that host to download the package.** The version is one
 constant in `lib/config.js`.
@@ -198,8 +244,8 @@ ccusage daily --json --sections daily,session --by-agent --offline  # Offline ti
 ```
 
 started directly (no shell), with the worker's environment plus `CCUSAGE_MODE=local` and any
-"left out" agent variables. ccusage is looked for on the worker's PATH, then in `~/.local/bin`,
-`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`; its PATH starts with ccusage's own
+"left out" agent variables. ccusage is looked for in `~/.local/bin`, then on the worker's PATH, then
+in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`; its PATH starts with ccusage's own
 folder and those places, since a macOS app starts plugins with a short PATH and an npm-installed
 ccusage needs `node`. `CCUSAGE_MODE=local` is for a local ccusage wrapper that would otherwise
 `docker exec` into a container: it makes such a wrapper run ccusage on this machine, where the
@@ -231,6 +277,7 @@ Refresh (Offline adds ` --offline` after `--by-agent`):
 set -o pipefail
 pace() { n=0; while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; n=$((n + 1)); if [ $((n % 25)) -eq 0 ]; then sleep 1; fi; done; }
 echo CW_BEGIN
+export PATH="$HOME/.local/bin:$PATH"
 cc='ccusage'
 if ! command -v "$cc" >/dev/null 2>&1; then echo CW_NO_CCUSAGE
   command -v npm >/dev/null 2>&1 || echo CW_NO_NPM
@@ -250,21 +297,40 @@ several hundred KB even compressed. So the payload goes out in lines of 2000 cha
 line is always the last before `CW_END`, and a result is read once either has arrived: some shells
 (seen with fish) never show the script's last line.
 
-Install and Update ccusage (after confirmation):
+Install and Update ccusage (after confirmation, once per server of the batch):
 
 ```sh
 echo CW_BEGIN
+export PATH="$HOME/.local/bin:$PATH"
 cc='ccusage'
+writable() { d=$1; while [ ! -d "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; [ -w "$d" ] && [ -x "$d" ]; }
 if ! command -v npm >/dev/null 2>&1; then echo CW_NO_NPM; echo CW_EXIT_127; else
-  out=$(npm install -g 'ccusage@20.0.49' 2>&1); code=$?
-  printf '%s\n' "$out" | tail -n 15 | sed 's/^/CW_LOG /'
+  prefix=$(npm prefix -g 2>/dev/null </dev/null | head -n 1)
+  fix=unknown
+  case "$prefix" in /*)
+    fix=local
+    if writable "$prefix" && writable "$prefix/lib/node_modules" && writable "$prefix/bin"; then fix=global; fi ;;
+  esac
+  echo "CW_FIX $fix $prefix"
+  if [ "$fix" = local ]; then
+    out=$(npm install -g --prefix "$HOME/.local" 'ccusage@20.0.49' 2>&1 </dev/null); code=$?
+  else
+    out=$(npm install -g 'ccusage@20.0.49' 2>&1 </dev/null); code=$?
+  fi
+  if [ "$code" -ne 0 ]; then
+    errs=$(printf '%s\n' "$out" | grep -E '^npm (error|ERR!)' | head -n 12)
+    [ -n "$errs" ] || errs=$(printf '%s\n' "$out" | tail -n 6)
+    printf '%s\n' "$errs" | cut -c1-300 | sed 's/^/CW_LOG /'
+  fi
   echo "CW_VERSION $("$cc" --version 2>&1 | head -n 1)"
   echo "CW_EXIT_$code"
 fi
 echo CW_END
 ```
 
-Install and Update on this machine also go through an Orca terminal, with the same script.
+Install and Update on this machine also go through an Orca terminal, with the same script. The only
+folders the plugin ever writes to on a host are npm's global folder (when you can write it) or
+`~/.local/lib/node_modules` and `~/.local/bin` (when you cannot), and only by npm.
 
 ## Data read and network
 
@@ -272,11 +338,11 @@ Only what ccusage itself reads (the agents' local session logs and databases), a
 output: per day the four token counts, cost, models and agents, with per-agent and per-model figures;
 per session its id, project folder, agents, models, tokens, cost and last activity. Everything
 ccusage prints is treated as untrusted text and is never rendered as HTML. Nothing is written to disk
-except the Config and the three switches.
+except the Config and the three switches, and what npm installs on a host after you confirm an Install or Update.
 
 The plugin itself makes no network request and sends nothing anywhere. ccusage, run the default way,
 fetches LiteLLM's public model price list over the internet on each Refresh; tick **Offline** to stop
-that. Install and Update make npm download ccusage from the npm registry on that host.
+that. Install and Update make npm download ccusage from the npm registry on each host they run on.
 
 ## Limits
 
@@ -286,7 +352,7 @@ that. Install and Update make npm download ccusage from the npm registry on that
   that its terminal is closed and the row says "did not answer in time (180 s)". Each orca call gets
   at most 20 s. The hosts run side by side, so a whole Refresh ends within about 3 minutes and 20 s
   (the host list, then the slowest host), however many hosts there are; **Cancel** ends it sooner.
-- Install and Update get 10 minutes, since npm can be slow; they cannot be cancelled.
+- Install and Update get 10 minutes per server, since npm can be slow. Servers run side by side, so a batch ends within about 10 minutes (plus 3 for the load of an Install). **Cancel** stops the servers still working; closing the terminal of a running npm install ends it, which can leave that install half done.
 - The chart shows the latest 31 periods of the chosen range; the tables show all of them.
 - Remote output passes through terminal text, so a host needs `bash`, `base64`, `gzip`, `tr` and
   `fold`. It is sent at 50 KB a second: a host whose compressed history is 400 KB takes about 8 s
@@ -319,7 +385,8 @@ orca plugin uninstall kimnt93.ccusage-watch --environment local
 ```
 
 This removes the plugin. The Config and switches it stored hold no secrets. Anything **Install** or
-**Update ccusage** installed stays: remove it with `npm uninstall -g ccusage` on that host. A
+**Update ccusage** installed stays: remove it on that host with `npm uninstall -g ccusage`, or, if
+the result said it was installed to `~/.local`, with `npm uninstall -g --prefix ~/.local ccusage`. A
 `~/.local/bin/ccusage` wrapper that version 1.0.0's **Set up wrapper** wrote also stays: delete that
 file if you no longer want it.
 
@@ -328,12 +395,15 @@ file if you no longer want it.
 ```sh
 npm test                    # unit, worker (fake orca, fake ccusage, fake npm, fake host) and page tests
 node scripts/build.js       # inlines ui/ into plugin/panel.html and plugin/board.html
-node scripts/shots.js       # demo images into images/
+node scripts/shots.js       # demo images into images/ (--batch --out <dir>: the several-servers states)
 orca plugin validate .
 ```
 
 Tests never touch a real host: Install and Update are tested against a fake orca that runs the host
-scripts with bash in a temporary home, with a fake npm and a fake ccusage.
+scripts with bash in a temporary home, with a fake npm and a fake ccusage. The fake npm can have a
+writable or a read-only prefix (a real read-only folder, so the script's own check is what decides),
+fail, or fail with a secret in its error; servers can differ from each other (their own tools, home,
+prefix and mode) to test a batch.
 
 ## License
 
