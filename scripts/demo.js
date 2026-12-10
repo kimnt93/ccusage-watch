@@ -1,7 +1,7 @@
 // Invented data for the README images and the page tests. Every host, folder, number and session
 // here is made up; nothing on this computer is read.
 import { AGENT_ENV, CCUSAGE_VERSION, validate } from '../lib/config.js';
-import { updateCommand } from '../lib/scripts.js';
+import { installText } from '../lib/scripts.js';
 
 const DAY = 86_400_000;
 
@@ -112,10 +112,12 @@ export function demoState(now = Date.UTC(2026, 10, 28, 10, 30)) {
   const hosts = [
     { key: 'local:local', id: 'local', name: 'studio-mac', kind: 'local', state: 'ok', message: '', skipped: local.skipped, refreshedAt: now - 4_000 },
     { key: 'environment:demo-build-box', id: 'demo-build-box', name: 'build-box', kind: 'environment', state: 'ok', message: '', skipped: [], refreshedAt: now - 2_000 },
-    { key: 'environment:demo-lab', id: 'demo-lab', name: 'lab-server', kind: 'environment', state: 'error', message: 'lab-server did not answer in time (180 s)', skipped: [], refreshedAt: now - 9_000 },
+    { key: 'environment:demo-lab', id: 'demo-lab', name: 'lab-server', kind: 'environment', state: 'error', code: 'timeout', blocked: 'did not answer at the last Refresh', message: 'lab-server did not answer in time (180 s)', skipped: [], refreshedAt: now - 9_000 },
   ];
   // Shown only in the Install images: a paired server with npm and node but no ccusage.
-  const missing = { key: 'environment:demo-spare-box', id: 'demo-spare-box', name: 'spare-box', kind: 'environment', state: 'error', message: 'ccusage not installed on spare-box', installable: true, skipped: [], refreshedAt: now - 3_000 };
+  const missing = { key: 'environment:demo-spare-box', id: 'demo-spare-box', name: 'spare-box', kind: 'environment', state: 'error', code: 'missing', message: 'ccusage not installed on spare-box', installable: true, skipped: [], refreshedAt: now - 3_000 };
+  // Shown only in the several-servers images: a paired server with no project to start a terminal in.
+  const cold = { key: 'environment:demo-cold-box', id: 'demo-cold-box', name: 'cold-box', kind: 'environment', state: 'error', code: 'no_project', blocked: 'no project folder to start a terminal in', message: 'no project on cold-box to start a terminal in', skipped: [], refreshedAt: now - 5_000 };
   const config = (stored, detected) => ({
     config: validate(stored), detected, agents: Object.keys(AGENT_ENV),
     version: CCUSAGE_VERSION,
@@ -124,9 +126,7 @@ export function demoState(now = Date.UTC(2026, 10, 28, 10, 30)) {
     'local:local': { host: 'local:local', ...config({ skip: ['antigravity'] }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
     'environment:demo-build-box': { host: 'environment:demo-build-box', ...config({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp', '/srv/demo/quiet-fern'] }) },
   };
-  const previews = Object.fromEntries([...hosts, missing].map(({ key, name }) => [key, {
-    update: { ok: true, token: 'demo', title: `Install ccusage ${CCUSAGE_VERSION} on ${name}?`, detail: 'Runs this on that host, then ccusage --version. npm downloads the package from the npm registry.', command: updateCommand() },
-    install: { ok: true, token: 'demo', title: `Install ccusage ${CCUSAGE_VERSION} on ${name}?`, detail: `Runs this on that host, then ccusage --version, then loads ${name}'s usage once. npm downloads the package from the npm registry.`, command: updateCommand() },
-  }]));
-  return { now, hosts, missing, reports: { 'local:local': local, 'environment:demo-build-box': remote }, configs, previews };
+  // The confirmation text is made by the worker; this is its shape, for a host with an empty Config.
+  const command = installText({ ccusage: '' });
+  return { now, hosts, missing, cold, command, reports: { 'local:local': local, 'environment:demo-build-box': remote }, configs };
 }

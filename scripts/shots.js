@@ -1,5 +1,6 @@
 // Renders the built page with a stand-in for Orca's panel bridge and saves PNGs with a headless
-// Chrome. `node scripts/shots.js` draws the invented demo data into images/. With --real it runs
+// Chrome. `node scripts/shots.js` draws the invented demo data into images/ (--out <dir> writes
+// elsewhere; --batch draws the several-servers states instead). With --real it runs
 // ccusage on every host first and saves to screenshots/, which git ignores: those images show real
 // data and are for the owner only. --design draws the demo data in every view and state into
 // screenshots/design/ for review. The page file is written to a temporary folder and deleted.
@@ -49,8 +50,8 @@ async function realState() {
   for (const host of status.hosts) {
     configs[host.key] = await service.configGet({ host: host.key });
     previews[host.key] = {
-      update: await service.preview({ kind: 'update', host: host.key }),
-      install: await service.preview({ kind: 'install', host: host.key }),
+      update: await service.preview({ kind: 'update', hosts: [host.key] }),
+      install: await service.preview({ kind: 'install', hosts: [host.key] }),
     };
   }
   service.close();
@@ -66,22 +67,56 @@ function stub(state, shot) {
   if (state.now) { const at = state.now; Date.now = () => at; }
   document.documentElement.className = shot.theme;
   const ERRORS = { 'local:local': 'studio-mac did not answer in time (180 s)', 'environment:demo-build-box': 'ccusage not installed on build-box', 'environment:demo-lab': 'no project on lab-server to start a terminal in' };
-  const listed = shot.missing && state.missing ? [...state.hosts, state.missing] : state.hosts;
+  const listed = shot.multi ? [...state.hosts, state.missing, state.cold]
+    : shot.missing && state.missing ? [...state.hosts, state.missing] : state.hosts;
   const hosts = listed.map((h) => {
     if (shot.mode === 'loading') return { ...h, state: 'running', message: '', skipped: [], parts: 0, startedAt: Date.now() - 4000, refreshedAt: null };
     // Partial: this machine is in, one server still loads, another has failed.
     if (shot.mode === 'partial' && h.state === 'ok' && h.kind !== 'local') return { ...h, state: 'running', parts: 0, startedAt: Date.now() - 12000, refreshedAt: null };
     if (shot.mode === 'error') return { ...h, state: 'error', message: ERRORS[h.key] ?? h.message, skipped: [], parts: 0 };
-    return { ...h, parts: state.reports[h.key] ? 1 : 0 };
+    return { ...h, blocked: h.blocked ?? '', parts: state.reports[h.key] ? 1 : 0 };
   });
+  // Several-servers images: a batch that is running with mixed results, or an install that finished.
+  const at = Date.now();
+  const line = (key, extra) => ({ ...hosts.find((h) => h.key === key), skipped: [], parts: 0, startedAt: at - 6000, refreshedAt: at, note: '', ...extra });
+  const batches = {
+    running: { job: 2, kind: 'update', running: true, timeoutMs: 600000, startedAt: at - 6000, finishedAt: null, hosts: [
+      line('local:local', { state: 'ok', code: 'ok', fix: 'global', message: 'ccusage 20.0.49 installed on studio-mac: npm prefix /opt/demo/npm is writable, installed with npm install -g; ccusage --version says: ccusage 20.0.49' }),
+      line('environment:demo-build-box', { state: 'error', code: 'failed', fix: 'local', message: 'npm install failed on build-box (npm prefix /usr is not writable, so it tried ~/.local): code E404 \u00b7 404 Not Found - GET https://registry.example/ccusage - demo' }),
+      line('environment:demo-spare-box', { state: 'running', code: '', message: '' }),
+      line('environment:demo-lab', { state: 'skipped', code: 'skipped', message: 'did not answer at the last Refresh' }),
+      line('environment:demo-cold-box', { state: 'skipped', code: 'skipped', message: 'no project folder to start a terminal in' }),
+    ] },
+    fix: { job: 2, kind: 'install', running: false, timeoutMs: 600000, startedAt: at - 40000, finishedAt: at - 2000, hosts: [
+      line('environment:demo-spare-box', { state: 'ok', code: 'ok', fix: 'local', message: '', refreshedAt: at - 2000,
+        note: 'ccusage 20.0.49 installed on spare-box: npm prefix /usr is not writable, installed to ~/.local instead; ccusage --version says: ccusage 20.0.49' }),
+      line('environment:demo-build-box', { state: 'skipped', code: 'skipped', message: 'ccusage is already there; use Update ccusage in Config' }),
+    ] },
+  };
+  let current = null;
+  const demoPreview = ({ kind, hosts: asked }) => {
+    const keys = asked === 'all' ? listed.map((h) => h.key) : asked;
+    const why = (h) => h.blocked || (kind === 'install' && h.state === 'ok' ? 'ccusage is already there; use Update ccusage in Config' : '');
+    const picked = keys.map((k) => listed.find((h) => h.key === k));
+    const items = picked.filter((h) => !why(h)).map((h) => ({ key: h.key, name: h.name, command: state.command }));
+    return { ok: true, token: 'demo', kind, items, skipped: picked.filter(why).map((h) => ({ key: h.key, name: h.name, reason: why(h) })),
+      title: 'Install ccusage 20.0.49 on ' + (items.length === 1 ? items[0].name : items.length + ' hosts') + '?',
+      detail: 'Runs the command below on ' + (items.length === 1 ? 'that host' : 'each host listed, each on its own with a limit of 10 min') + ', then ccusage --version' + (kind === 'install' ? ", then loads each host's usage once" : '') + '. Which npm command runs is decided on the host. npm downloads the package from the npm registry.' };
+  };
   const running = shot.mode === 'loading' || shot.mode === 'partial';
   const status = { job: 1, kind: 'load', running, timeoutMs: 180000, startedAt: Date.now() - 5000, finishedAt: running ? null : Date.now() - 1000,
     known: hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind })), warning: '', hosts };
   window.orca = { plugin: { request: async (name, input) => {
+    if (name === 'run') { current = batches[shot.batch]; return { ...current, known: status.known, warning: '' }; }
+    if (current && name === 'status') return { ...current, known: status.known, warning: '' };
     if (name === 'refresh' || name === 'status') return status;
     if (name === 'take') return { part: 0, parts: 1, text: JSON.stringify(state.reports[input.host]) };
-    if (name === 'config.get') return state.configs[input.host];
-    if (name === 'preview') return state.previews[input.host][input.kind];
+    if (name === 'config.get') {
+      const stored = state.configs[input.host];
+      return stored ?? { host: input.host, config: { ccusage: '', folder: '', skip: [] }, detected: { ccusage: 'ccusage', folders: [] },
+        agents: state.configs['local:local'].agents, version: state.configs['local:local'].version };
+    }
+    if (name === 'preview') return state.previews ? state.previews[input.hosts[0]][input.kind] : demoPreview(input);
     if (name === 'settings.get') return { offline: Boolean(shot.offline), metric: shot.metric ?? 'cost', by: shot.by ?? 'machine' };
     if (name === 'settings.set') return { ok: true, settings: { offline: Boolean(shot.offline), metric: shot.metric ?? 'cost', by: shot.by ?? 'machine', ...input } };
     return null;
@@ -112,6 +147,26 @@ function stub(state, shot) {
       [...document.querySelectorAll('th .sort')].find((b) => b.textContent.startsWith(column))?.click();
     }
     const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith(text));
+    if (shot.pick) {
+      const boxes = [...document.querySelectorAll('.servers .host')];
+      if (shot.pick === 'all') document.querySelector('.picker input').click();
+      else for (const name of shot.pick) boxes.find((li) => li.querySelector('.name').textContent === name)?.querySelector('input').click();
+      await wait(200);
+    }
+    if (shot.flow === 'update' || shot.flow === 'update-run') {
+      button('Config').click();
+      await wait(300);
+      button('Update ccusage').click();
+      await wait(200);
+    }
+    if (shot.flow === 'install' || shot.flow === 'install-run') {
+      button('Install ccusage on selected').click();
+      await wait(200);
+    }
+    if (shot.flow?.endsWith('-run')) {
+      button('Confirm').click();
+      await wait(400);
+    }
     if (shot.config) {
       button('Config').click();
       await wait(200);
@@ -147,6 +202,19 @@ function render(chrome, html, out, [width, height]) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// The several-servers states, for the owner's review: both themes, written wherever --out says.
+function batchShots() {
+  const base = { size: [1280, 1000], refresh: true, host: 'all', range: '30d', view: 'Daily', multi: true };
+  const shots = [];
+  for (const theme of ['light', 'dark']) {
+    shots.push({ ...base, name: `${theme}-multi-select`, theme, pick: 'all', config: false });
+    shots.push({ ...base, name: `${theme}-multi-confirm`, theme, pick: 'all', flow: 'update', batch: 'running' });
+    shots.push({ ...base, name: `${theme}-multi-running`, theme, pick: 'all', flow: 'update-run', batch: 'running' });
+    shots.push({ ...base, name: `${theme}-install-fix`, theme, pick: ['spare-box'], flow: 'install-run', batch: 'fix' });
+  }
+  return shots;
 }
 
 const DEMO_SHOTS = [
@@ -206,12 +274,14 @@ function realShots(state) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const real = process.argv.includes('--real');
   const design = process.argv.includes('--design');
-  const outDir = join(ROOT, real ? 'screenshots' : design ? join('screenshots', 'design') : 'images');
+  const batch = process.argv.includes('--batch');
+  const given = process.argv.indexOf('--out');
+  const outDir = given > 0 ? process.argv[given + 1] : join(ROOT, real ? 'screenshots' : design ? join('screenshots', 'design') : 'images');
   mkdirSync(outDir, { recursive: true });
   const chrome = findChrome();
   const state = real ? await realState() : demoState();
   const base = page();
-  for (const shot of real ? realShots(state) : design ? designShots() : DEMO_SHOTS) {
+  for (const shot of real ? realShots(state) : batch ? batchShots() : design ? designShots() : DEMO_SHOTS) {
     const html = base.replace('<head>', `<head>\n${stub(state, shot)}`);
     const out = join(outDir, `${shot.name}.png`);
     render(chrome, html, out, shot.size);
