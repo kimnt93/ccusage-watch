@@ -126,6 +126,20 @@ select option { background: var(--card); color: var(--card-fg); }
 .host[data-state="error"] .muted { color: var(--destructive); }
 .host[data-state="running"] .dot, .host[data-state="waiting"] .dot { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
+.servers { display: flex; flex-direction: column; gap: 6px; }
+.picker { gap: 8px 12px; }
+.picker .btn { margin-left: auto; }
+.host input[type="checkbox"], .picker input[type="checkbox"], .agents-pick input[type="checkbox"] { margin: 0; accent-color: var(--primary); }
+.host input:disabled { opacity: .45; }
+.results { gap: 6px; }
+.result .msg { flex: 1 1 100%; padding-left: 15px; overflow-wrap: anywhere; }
+.result[data-state="ok"] .dot { background: #16a34a; }
+.result[data-state="running"] .badge, .result[data-state="waiting"] .badge { background: transparent; border: 1px solid var(--border); }
+.result[data-state="error"] .badge { background: transparent; color: var(--destructive); border: 1px solid var(--destructive); }
+.result[data-state="cancelled"] .dot { background: var(--muted-fg); }
+.result[data-state="skipped"] .dot, .result[data-state="skipped"] .badge { opacity: .7; }
+.result[data-state="skipped"] .muted, .result[data-state="cancelled"] .muted { color: var(--muted-fg); }
+.batch h2 { margin-bottom: 8px; }
 
 .card {
   background: var(--card); color: var(--card-fg);
@@ -242,6 +256,10 @@ legend { padding: 0 6px 0 0; font-size: 12px; color: var(--muted-fg); }
   box-shadow: 0 10px 40px rgb(0 0 0 / .3);
 }
 .dtitle { font-size: 15px; color: var(--fg); margin: 0; }
+.dhost { display: flex; flex-direction: column; gap: 4px; }
+.dhost .name { font-weight: 500; font-size: 12.5px; }
+.dskipped ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.dskipped .name { font-weight: 500; }
 .code {
   margin: 0; padding: 10px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font: 12px/1.5 var(--mono); background: var(--muted); color: var(--fg);

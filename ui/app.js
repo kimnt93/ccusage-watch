@@ -1,5 +1,6 @@
-// The dashboard. It runs nothing on a host until Refresh, Update or Install is pressed, and keeps
-// usage in this page's memory only. Opening it reads the stored switches (Offline, metric, group
+// The dashboard. It runs nothing on a host until Refresh, Update or Install is pressed (the last two
+// on one server or on several ticked ones, after one confirmation), and keeps usage in this page's
+// memory only. Opening it reads the stored switches (Offline, metric, group
 // by); opening Config reads the plugin's own stored per-host settings.
 import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
 import {
@@ -45,7 +46,10 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     configOpen: false,
     configNote: '',
     confirm: null,
-    write: null,
+    // The servers ticked for Config, Update and Install, and the latest Update or Install job with
+    // one result line per host.
+    picked: new Set(),
+    batch: null,
   };
   let timer = null;
 
@@ -74,12 +78,19 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.cancelling = Boolean(status.cancelling);
     state.timeoutMs = status.timeoutMs ?? state.timeoutMs;
     if (status.known?.length) forget(status.known);
-    if (status.kind === 'update') {
-      state.write = { kind: status.kind, ...(status.hosts?.[0] ?? {}), running: status.running };
-      return;
+    const write = status.kind === 'install' || status.kind === 'update';
+    if (write) {
+      state.batch = {
+        kind: status.kind, running: status.running, startedAt: status.startedAt, timeoutMs: status.timeoutMs,
+        hosts: status.hosts ?? [],
+      };
+    } else {
+      state.warning = status.warning ?? '';
     }
-    state.warning = status.warning ?? '';
     for (const host of status.hosts ?? []) {
+      // An Install loads each host it installed on; only those rows and reports change. The rest
+      // of the batch shows in its own result lines.
+      if (write && !(host.note || (host.state === 'ok' && host.parts > 0))) continue;
       const seen = state.hosts.get(host.key);
       const fresh = !seen || seen.job !== status.job || seen.state !== host.state;
       state.hosts.set(host.key, { ...host, job: status.job });
@@ -93,6 +104,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       }
       if (host.state === 'error') state.reports.delete(host.key);
     }
+    if (write) return;
     if (!status.running) {
       state.lastLoaded = status.finishedAt;
       const hosts = status.hosts ?? [];
@@ -105,6 +117,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   function forget(known) {
     state.known = known;
     const names = new Map(known.map((host) => [host.key, host.name]));
+    for (const key of state.picked) if (!names.has(key)) state.picked.delete(key);
     for (const map of [state.hosts, state.reports]) {
       for (const [key, value] of map) {
         if (!names.has(key)) map.delete(key);
@@ -129,7 +142,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   async function begin(request) {
     try {
       const answer = await request();
-      if (answer?.refused === 'busy') state.configNote = 'Another load, update or set up is running; try again when it ends.';
+      if (answer?.refused === 'busy') state.configNote = 'Another load, install or update is running; try again when it ends.';
       else if (answer?.refused) state.configNote = 'That action was not confirmed; nothing ran.';
       if (answer?.refused) state.running = Boolean(answer.running);
       await absorb(answer);
@@ -147,13 +160,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.running = true;
     state.kind = 'load';
     state.failed = false;
-    state.write = null;
+    state.batch = null;
     render();
     begin(() => ask('refresh', { host: state.host }));
   }
 
   async function cancel() {
-    if (!state.running || state.kind !== 'load') return;
+    if (!state.running) return;
     state.cancelling = true;
     render();
     try {
@@ -183,41 +196,90 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     render();
   }
 
+  // The servers a change applies to: the ticked ones, else the host picked in the Host list.
+  const targets = () => {
+    const keys = [...state.picked];
+    return keys.length ? keys : state.host === 'all' ? [] : [state.host];
+  };
+  const nameOf = (key) => state.known.find((host) => host.key === key)?.name ?? key;
+  // Servers that a change may be applied to: listed, and reached at the last load.
+  const selectable = () => [...state.hosts.values()].filter((host) => !host.blocked && state.known.some((k) => k.key === host.key));
+  // With every selectable server ticked, the worker is asked for 'all', so it lists the others as
+  // skipped, with the reason, in the confirmation.
+  const everyPicked = () => {
+    const keys = selectable().map((host) => host.key);
+    return keys.length > 0 && keys.every((key) => state.picked.has(key));
+  };
+  const asked = (keys) => (everyPicked() && keys.length === state.picked.size ? 'all' : keys);
+
+  async function loadConfig() {
+    const keys = targets();
+    state.config = null;
+    if (!keys.length) return;
+    try {
+      const infos = await Promise.all(keys.map((host) => ask('config.get', { host })));
+      if (keys.join() !== targets().join()) return;
+      state.config = { keys, infos, agents: infos[0].agents, version: infos[0].version };
+    } catch {
+      state.configNote = 'The stored Config could not be read.';
+    }
+  }
+
   async function openConfig() {
     state.configOpen = !state.configOpen;
     state.configNote = '';
-    if (state.configOpen && state.host !== 'all') {
-      try {
-        state.config = await ask('config.get', { host: state.host });
-      } catch {
-        state.configNote = 'The stored Config could not be read.';
-      }
+    if (state.configOpen) await loadConfig();
+    render();
+  }
+
+  async function setPicked(keys) {
+    state.picked = new Set(keys);
+    state.configNote = '';
+    if (state.configOpen) {
+      render();
+      await loadConfig();
     }
     render();
   }
 
+  // Each ticked server gets its own full Config, stored under its own key. A field that differs
+  // between the servers and was not touched keeps each server's own value.
   async function saveConfig(form) {
+    const { infos, agents } = state.config;
     const data = new FormData(form);
-    const config = {
-      ccusage: String(data.get('ccusage') ?? ''),
-      folder: String(data.get('folder') ?? ''),
-      skip: state.config.agents.filter((agent) => !data.get(`agent:${agent}`)),
-    };
-    const answer = await ask('config.save', { host: state.host, config });
+    const typed = (name) => String(data.get(name) ?? '');
+    const items = infos.map((info) => ({
+      host: info.host,
+      config: {
+        ccusage: form.elements.ccusage.dataset.mixed && !typed('ccusage') ? info.config.ccusage : typed('ccusage'),
+        folder: form.elements.folder.dataset.mixed && !typed('folder') ? info.config.folder : typed('folder'),
+        skip: agents.filter((agent) => {
+          const box = form.elements[`agent:${agent}`];
+          return box.indeterminate ? info.config.skip.includes(agent) : !box.checked;
+        }),
+      },
+    }));
+    const answer = await ask('config.save', { items });
     if (answer?.ok) {
-      state.config = { ...state.config, config: answer.config };
-      state.configNote = 'Saved. It is used from the next Refresh or Update.';
+      await loadConfig();
+      state.configNote = `Saved for ${items.length === 1 ? nameOf(items[0].host) : `${items.length} servers`}. It is used from the next Refresh, Install or Update.`;
     } else {
       state.configNote = answer?.error ?? 'Not saved.';
     }
     render();
   }
 
-  async function askToRun(kind, host = state.host) {
+  // keys: host keys or 'all'. The worker answers with every host it would touch, the command for
+  // each and the hosts it skips with the reason; nothing runs until Confirm.
+  async function askToRun(kind, keys) {
     if (state.running) return;
-    const answer = await ask('preview', { kind, host });
-    if (answer?.ok) state.confirm = answer;
-    else state.configNote = answer?.error ?? 'Not available.';
+    const answer = await ask('preview', { kind, hosts: keys });
+    if (answer?.ok) {
+      state.confirm = answer;
+      state.configNote = '';
+    } else {
+      state.configNote = answer?.error ?? 'Not available.';
+    }
     render();
   }
 
@@ -226,7 +288,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.confirm = null;
     state.kind = kind;
     state.running = true;
-    state.write = null;
+    state.batch = null;
     render();
     begin(() => ask('run', { token }));
   }
@@ -242,13 +304,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   function header() {
     const failed = state.failed && !state.running;
     const writing = state.running && state.kind !== 'load';
-    const loading = state.running && !writing;
     const button = h('button', {
       type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
       'aria-busy': state.running ? 'true' : null,
     }, icon(ICON_REFRESH, state.running && !writing ? 'ico spin' : 'ico'),
     h('span', { text: state.running && !writing ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
-    const loaded = state.running ? (writing ? 'a host is being changed…' : 'refreshing…')
+    const loaded = state.running ? (writing ? 'changing hosts…' : 'refreshing…')
       : failed ? 'refresh failed, see below'
         : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
     const offline = h('label', { class: 'switch', title: 'Ticked: ccusage uses its cached prices and fetches nothing. Used from the next Refresh.' },
@@ -257,7 +318,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return h('header', { class: 'top' },
       h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
         h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
-      h('div', { class: 'row' }, offline, loading ? h('button', {
+      h('div', { class: 'row' }, offline, state.running ? h('button', {
         type: 'button', class: 'btn', onClick: cancel, disabled: state.cancelling,
         text: state.cancelling ? 'Cancelling…' : 'Cancel',
       }) : null, button));
@@ -289,8 +350,10 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return h('div', { class: 'controls' },
       select('Host', state.host, hostOptions, (v) => {
         state.host = v;
-        state.config = null;
-        state.configOpen = false;
+        if (!state.picked.size) {
+          state.config = null;
+          state.configOpen = false;
+        }
         render();
       }),
       select('Range', state.range, RANGES, (v) => { state.range = v; state.limit = PAGE; render(); }),
@@ -308,34 +371,96 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return `${state.cancelling ? 'cancelling' : 'loading'}… ${seconds} s${limit}`;
   }
 
+  const tick = (props) => h('input', { type: 'checkbox', ...props });
+
+  // The servers, one row each, with a box to tick it for Config, Update and Install. A server
+  // that was not reached at the last Refresh cannot be ticked: the row says why.
   function hostList() {
     const order = state.known.map((host) => host.key);
-    const rows = [...state.hosts.values()]
-      .filter((host) => state.host === 'all' || host.key === state.host)
-      .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    const rows = [...state.hosts.values()].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
     if (!rows.length && !state.warning) return null;
-    return h('ul', { class: 'hosts' },
+    const pickable = selectable();
+    const all = tick({
+      checked: everyPicked(), disabled: state.running || !pickable.length,
+      'aria-label': 'Select all servers',
+      onChange: (e) => setPicked(e.target.checked ? pickable.map((host) => host.key) : []),
+    });
+    all.indeterminate = state.picked.size > 0 && !everyPicked();
+    const bar = rows.length ? h('div', { class: 'row picker' },
+      h('label', { class: 'check' }, all, h('span', { text: 'All servers' })),
+      h('span', { class: 'muted small', text: `${state.picked.size} of ${pickable.length} selected` }),
+      h('button', {
+        type: 'button', class: 'btn small', disabled: state.running || !state.picked.size,
+        title: 'Install ccusage where it is missing, on every ticked server, after one confirmation',
+        onClick: () => askToRun('install', asked([...state.picked])), text: 'Install ccusage on selected',
+      })) : null;
+    return h('section', { class: 'servers' }, bar, h('ul', { class: 'hosts' },
       state.warning ? h('li', { class: 'host', 'data-state': 'error' }, h('span', { class: 'dot' }),
         h('span', { text: state.warning })) : null,
       ...rows.map((host) => {
-        const installing = state.running && state.kind === 'install' && host.job === state.job && !host.note;
         const text = host.state === 'ok' ? `loaded ${clock(host.refreshedAt)}`
-          : host.state === 'error' ? host.message
-            : installing ? 'installing ccusage…' : loadingText(host);
+          : host.state === 'error' ? host.message : loadingText(host);
+        const box = tick({
+          checked: state.picked.has(host.key), disabled: state.running || Boolean(host.blocked),
+          'aria-label': `Select ${host.name}`,
+          title: host.blocked ? `Not selectable: ${host.blocked}` : null,
+          onChange: (e) => {
+            const next = new Set(state.picked);
+            if (e.target.checked) next.add(host.key);
+            else next.delete(host.key);
+            setPicked(next);
+          },
+        });
         return h('li', { class: 'host', 'data-state': host.state },
+          box,
           h('span', { class: state.reports.has(host.key) ? `dot ${tone(host.name)}` : 'dot', 'aria-hidden': 'true' }),
           h('span', { class: 'name', text: host.name }),
           host.also?.length ? h('span', { class: 'muted small', text: `also paired as ${host.also.join(', ')}` }) : null,
           h('span', { class: 'muted', text }),
           host.state === 'error' && host.installable ? h('button', {
             type: 'button', class: 'btn small', disabled: state.running, text: 'Install ccusage',
-            onClick: () => askToRun('install', host.key),
+            onClick: () => askToRun('install', [host.key]),
           }) : null,
+          host.blocked ? h('span', { class: 'badge', text: `skipped for changes: ${host.blocked}` }) : null,
           host.note ? h('span', { class: 'badge', text: host.note }) : null,
           ...(host.skipped ?? []).map((skip) => h('span', {
             class: 'badge warn', text: `${skip.agent}: ${skip.reason}, not counted`,
           })));
-      }));
+      })));
+  }
+
+  const RESULT = { ok: 'done', skipped: 'skipped', waiting: 'waiting', running: 'running' };
+
+  // One line per host of the latest Install or Update: done, failed with the reason, cancelled
+  // (it was stopped), skipped (it was not touched, and why).
+  function resultText(host, batch) {
+    if (host.state === 'waiting') return 'waiting…';
+    if (host.state === 'running') {
+      const seconds = Math.max(0, Math.round((now() - host.startedAt) / 1000));
+      if (host.note) return `loading usage… ${seconds} s`;
+      const limit = batch.timeoutMs ? ` of ${Math.round(batch.timeoutMs / 1000)} s` : '';
+      return `${state.cancelling ? 'cancelling' : batch.kind === 'install' ? 'installing' : 'updating'}… ${seconds} s${limit}`;
+    }
+    if (host.state === 'ok') return host.note || host.message || 'done';
+    if (host.code === 'cancelled') return 'cancelled';
+    return host.note ? `${host.note}; but loading failed: ${host.message}` : host.message;
+  }
+
+  function batchArea() {
+    const batch = state.batch;
+    if (!batch || !batch.hosts.length) return null;
+    const label = batch.kind === 'install' ? 'Install ccusage' : 'Update ccusage';
+    const count = batch.hosts.filter((host) => host.state !== 'skipped').length;
+    return h('section', { class: 'card batch' },
+      h('h2', { text: `${label} · ${count} host${count === 1 ? '' : 's'}${batch.running ? ' · running' : ''}` }),
+      h('ul', { class: 'hosts results' }, ...batch.hosts.map((host) => {
+        const word = host.state === 'error' ? (host.code === 'cancelled' ? 'cancelled' : 'failed') : RESULT[host.state];
+        return h('li', { class: 'host result', 'data-state': host.code === 'cancelled' ? 'cancelled' : host.state },
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('span', { class: 'name', text: host.name }),
+          h('span', { class: 'badge', text: word }),
+          h('span', { class: 'muted msg', text: resultText(host, batch) }));
+      })));
   }
 
   function field(label, input, hint) {
@@ -343,48 +468,76 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       hint ? h('span', { class: 'hint', text: hint }) : null);
   }
 
+  // The value the servers share, or '' and a note when they differ.
+  const shared = (values) => (values.every((value) => value === values[0]) ? [values[0], false] : ['', true]);
+
   function configArea() {
     if (!state.configOpen) return null;
-    if (state.host === 'all') {
+    const keys = targets();
+    if (!keys.length) {
       return h('section', { class: 'card config' }, h('h2', { text: 'Config' }),
-        h('p', { class: 'muted', text: 'Pick one host above to see and change its Config.' }));
+        h('p', { class: 'muted', text: 'Tick one or more servers below (or All servers), or pick one host above, to see and change its Config.' }));
     }
     const info = state.config;
     if (!info) return h('section', { class: 'card config' }, h('p', { class: 'muted', text: state.configNote || 'Reading Config…' }));
-    const { config, detected } = info;
-    const name = state.known.find((x) => x.key === state.host)?.name ?? state.host;
+    const { infos } = info;
+    const many = infos.length > 1;
+    const title = many ? `Config for ${infos.length} servers: ${keys.map(nameOf).join(', ')}` : `Config for ${nameOf(keys[0])}`;
+    const [ccusage, ccusageMixed] = shared(infos.map((i) => i.config.ccusage));
+    const [folder, folderMixed] = shared(infos.map((i) => i.config.folder));
+    const folders = [...new Set(infos.flatMap((i) => i.detected.folders))].sort();
+    const differs = 'differs between these servers; leave empty to keep each one\'s own';
+    const agentBox = (agent) => {
+      const count = infos.filter((i) => i.config.skip.includes(agent)).length;
+      const box = tick({ name: `agent:${agent}`, checked: count === 0 });
+      box.indeterminate = count > 0 && count < infos.length;
+      return h('label', { class: 'check' }, box, h('span', { text: agent }));
+    };
     const form = h('form', { class: 'cgrid' },
-      field('ccusage command or path', h('input', { name: 'ccusage', value: config.ccusage, placeholder: detected.ccusage || 'ccusage', spellcheck: 'false' }), 'Empty: the ccusage found on the host\'s PATH.'),
-      field('Project folder for the terminal', h('input', { name: 'folder', value: config.folder, list: 'cw-folders', placeholder: 'any workspace on this host', spellcheck: 'false' }),
-        detected.folders.length ? `${detected.folders.length} workspace folders seen at the last Refresh.` : 'Refresh once to list this host\'s workspace folders.'),
-      h('datalist', { id: 'cw-folders' }, ...detected.folders.map((f) => h('option', { value: f }))),
+      field('ccusage command or path', h('input', {
+        name: 'ccusage', value: ccusage, 'data-mixed': ccusageMixed ? '1' : null,
+        placeholder: ccusageMixed ? 'differs' : infos[0].detected.ccusage || 'ccusage', spellcheck: 'false',
+      }), ccusageMixed ? `Value ${differs}.` : 'Empty: the ccusage found on the host\'s PATH.'),
+      field('Project folder for the terminal', h('input', {
+        name: 'folder', value: folder, list: 'cw-folders', 'data-mixed': folderMixed ? '1' : null,
+        placeholder: folderMixed ? 'differs' : 'any workspace on this host', spellcheck: 'false',
+      }), folderMixed ? `Value ${differs}.`
+        : folders.length ? `${folders.length} workspace folders seen at the last Refresh.` : 'Refresh once to list this host\'s workspace folders.'),
+      h('datalist', { id: 'cw-folders' }, ...folders.map((f) => h('option', { value: f }))),
       h('fieldset', { class: 'agents-pick' }, h('legend', { text: 'Agents to include' }),
-        ...info.agents.map((agent) => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', name: `agent:${agent}`, checked: !config.skip.includes(agent) }),
-          h('span', { text: agent })))),
+        ...info.agents.map(agentBox),
+        many ? h('span', { class: 'hint', text: 'A box with a dash is ticked on some servers only; it keeps each one\'s own unless you change it.' }) : null),
       h('div', { class: 'row' },
-        h('button', { type: 'submit', class: 'btn primary', text: 'Save' }),
-        h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host. Not secret; never sent anywhere.' })));
+        h('button', { type: 'submit', class: 'btn primary', disabled: state.running, text: many ? `Save for ${infos.length} servers` : 'Save' }),
+        h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host, under each server\'s own key. Not secret; never sent anywhere.' })));
     form.addEventListener('submit', (e) => { e.preventDefault(); saveConfig(form); });
-    const write = state.write;
-    const writeText = write && (write.running ? `Updating ccusage on ${write.name ?? name}…` : write.message);
     return h('section', { class: 'card config' },
-      h('div', { class: 'row spread' }, h('h2', { text: `Config for ${name}` }),
+      h('div', { class: 'row spread' }, h('h2', { text: title }),
         h('div', { class: 'row' },
-          h('button', { type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update'), text: `Update ccusage to ${info.version}` }))),
+          h('button', {
+            type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update', asked(keys)),
+            text: `Update ccusage to ${info.version}${many ? ` on ${infos.length} servers` : ''}`,
+          }))),
       state.configNote ? h('p', { class: 'note', text: state.configNote }) : null,
-      writeText ? h('p', { class: write.state === 'error' ? 'note error' : 'note', text: writeText }) : null,
       form);
   }
 
+  // One confirmation for the whole batch: every host it will touch with its command, and the hosts
+  // it will not touch with the reason.
   function dialog() {
     if (!state.confirm) return null;
-    const { title, detail, command } = state.confirm;
+    const { title, detail, items, skipped } = state.confirm;
     return h('div', { class: 'scrim' },
       h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         h('h2', { class: 'dtitle', text: title }),
         h('p', { class: 'muted', text: detail }),
-        h('pre', { class: 'code', text: command }),
+        ...items.map((item) => h('div', { class: 'dhost' },
+          h('div', { class: 'name', text: item.name }),
+          h('pre', { class: 'code', text: item.command }))),
+        skipped.length ? h('div', { class: 'dskipped' },
+          h('div', { class: 'label', text: `Skipped, not touched (${skipped.length})` }),
+          h('ul', {}, ...skipped.map((host) => h('li', {},
+            h('span', { class: 'name', text: host.name }), h('span', { class: 'muted', text: `: ${host.reason}` }))))) : null,
         h('div', { class: 'row end' },
           h('button', { type: 'button', class: 'btn', text: 'Cancel', onClick: () => { state.confirm = null; render(); } }),
           h('button', { type: 'button', class: 'btn primary', text: 'Confirm', onClick: confirmRun }))));
@@ -617,9 +770,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running && state.kind === 'install') {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Installing ccusage…' }),
-        h('p', { class: 'muted', text: 'The host is loaded once the install ends.' }));
+        h('p', { class: 'muted', text: 'Each host is loaded once its install ends.' }));
     }
-    if (state.running && !state.write) {
+    if (state.running && state.kind === 'update') {
+      return h('section', { class: 'card empty-state' }, h('p', { text: 'Updating ccusage…' }));
+    }
+    if (state.running) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Running ccusage…' }),
         h('p', { class: 'muted', text: 'A long history can take a few minutes. Each host appears as soon as it answers.' }));
@@ -648,7 +804,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       body.push(totals(days, sessions), agentsLine(days, data), priceNote(data), perHost(today));
       body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, entries, unpriced, today));
     }
-    root.replaceChildren(header(), controls(), configArea() ?? '', hostList() ?? '', ...body.filter(Boolean),
+    root.replaceChildren(header(), controls(), configArea() ?? '', hostList() ?? '', batchArea() ?? '', ...body.filter(Boolean),
       h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }),
       dialog() ?? '');
   }
