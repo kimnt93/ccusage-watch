@@ -3,8 +3,8 @@
   "id": "ccusage-watch",
   "publisher": "kimnt93",
   "name": "ccusage-watch",
-  "version": "1.2.0",
-  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can install or update ccusage on a host when you confirm. Runs with your user account's access and keeps usage in memory.",
+  "version": "1.3.0",
+  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can install or update ccusage on the hosts you pick when you confirm. Runs with your user account's access and keeps usage in memory.",
   "author": {
     "name": "kimnt93",
     "url": "https://github.com/kimnt93"
@@ -72,19 +72,19 @@
       "caption": "Monthly totals, light theme (demo data)"
     },
     {
-      "path": "images/config.png",
-      "alt": "The Config area for one host: ccusage command, project folder and agents to include, with the Update button. Demo data.",
-      "caption": "Per-host Config (demo data)"
+      "path": "images/servers.png",
+      "alt": "Servers ticked with All servers, Config for three of them, and one result line per server while an update runs: done, failed, running, skipped. Demo data.",
+      "caption": "Config, Install and Update on several servers at once (demo data)"
     },
     {
-      "path": "images/install.png",
-      "alt": "The host list with an Install ccusage button on the row of a host that has no ccusage, next to the Offline switch and Refresh. Demo data.",
-      "caption": "Install ccusage on a host that does not have it (demo data)"
+      "path": "images/confirm-batch.png",
+      "alt": "The confirmation for a batch: each server it will touch with the npm commands and the rule, and the servers it will skip with the reason. Demo data.",
+      "caption": "One confirmation for the whole batch (demo data)"
     },
     {
-      "path": "images/confirm.png",
-      "alt": "The confirmation before Install, showing the exact npm command that would run on that host. Demo data.",
-      "caption": "Install shows the exact command before it runs (demo data)"
+      "path": "images/install-fix.png",
+      "alt": "The result of an install where npm's global folder is not writable: installed to ~/.local instead, with ccusage's version. Demo data.",
+      "caption": "Install falls back to ~/.local when npm's folder is not writable (demo data)"
     }
   ]
 }

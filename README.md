@@ -37,7 +37,8 @@ All images in this README are drawn from invented demo data.
 | ![Tokens by harness, daily, with a tooltip](images/overview.png) | ![Cost by model, weekly: the top six and Other](images/models.png) |
 | ![Monthly view, light theme](images/light.png) | ![Sessions across every host](images/sessions.png) |
 | ![Install ccusage on a host that has none](images/install.png) | ![Install shows the exact command first](images/confirm.png) |
-| ![A Refresh in progress: one host in, one loading, one failed, with Cancel](images/loading.png) | |
+| ![A Refresh in progress: one host in, one loading, one failed, with Cancel](images/loading.png) | ![Install into ~/.local when npm's folder is not writable](images/install-fix.png) |
+| ![Several servers ticked: Config, and one result line per server](images/servers.png) | ![One confirmation for the whole batch](images/confirm-batch.png) |
 
 ![Per-host Config](images/config.png)
 
