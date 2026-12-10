@@ -3,17 +3,25 @@
 // home (FAKE_HOME) and with FAKE_HOST_PATH as its PATH, so the host scripts are tested as written.
 // FAKE_REMOTE: ok | hang (the script never answers) | noproject. Output is shown the way a shell
 // shows it: welcome text, the typed command, then the output, with long lines wrapped at 80.
+// FAKE_BY_ENV_FILE: a JSON file, per server id, of FAKE_* variables that replace the global ones for that
+// server only (its own mode, npm, PATH, home and npm prefix), so servers can differ.
+// The file is read at each call, so a test can change a server between steps.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const log = process.env.FAKE_LOG;
 if (log) appendFileSync(log, `${JSON.stringify({ tool: 'orca', argv })}\n`);
-const remote = process.env.FAKE_REMOTE ?? 'ok';
 const value = (flag) => argv[argv.indexOf(flag) + 1];
+const overrides = process.env.FAKE_BY_ENV_FILE && existsSync(process.env.FAKE_BY_ENV_FILE)
+  ? JSON.parse(readFileSync(process.env.FAKE_BY_ENV_FILE, 'utf8')) : {};
+// What a server's terminal sees: the global variable unless that server has its own.
+const target = value('--environment') ?? 'local';
+const setting = (name, fallback = '') => overrides[target]?.[name] ?? process.env[name] ?? fallback;
+const remote = setting('FAKE_REMOTE', 'ok');
 const words = argv.slice(0, argv.findIndex((a) => a.startsWith('--'))).join(' ');
 const reply = (result) => process.stdout.write(JSON.stringify({ id: '1', ok: true, result }));
-const state = process.env.FAKE_STATE;
+const stateOf = (name) => `${process.env.FAKE_STATE}.${name}`;
 
 function wrap(line, width = 80) {
   const out = [];
@@ -29,7 +37,10 @@ function run(command) {
   let output;
   try {
     output = execFileSync('/bin/bash', ['-c', script], {
-      env: { PATH: process.env.FAKE_HOST_PATH, HOME: process.env.FAKE_HOME, FAKE_LOG: log ?? '', FAKE_NPM: process.env.FAKE_NPM ?? '', FAKE_NPM_BIN: process.env.FAKE_NPM_BIN ?? '', FAKE_CCUSAGE: process.env.FAKE_CCUSAGE ?? '' },
+      env: {
+        PATH: setting('FAKE_HOST_PATH'), HOME: setting('FAKE_HOME'), FAKE_LOG: log ?? '', FAKE_NPM: setting('FAKE_NPM'),
+        FAKE_NPM_BIN: setting('FAKE_NPM_BIN'), FAKE_NPM_PREFIX: setting('FAKE_NPM_PREFIX'), FAKE_CCUSAGE: setting('FAKE_CCUSAGE'),
+      },
       encoding: 'utf8',
     });
   } catch (error) {
@@ -68,12 +79,13 @@ switch (words) {
   case 'terminal create': {
     const command = value('--command');
     const lines = ['Welcome to a demo shell', `demo@farm ~> ${command}`, ...run(command), 'demo@farm ~> '];
-    writeFileSync(state, JSON.stringify(lines.flatMap((line) => wrap(line))));
-    reply({ terminal: { handle: 'term_demo_1', title: value('--title') } });
+    writeFileSync(stateOf(target), JSON.stringify(lines.flatMap((line) => wrap(line))));
+    reply({ terminal: { handle: `term_${target}`, title: value('--title') } });
     break;
   }
   case 'terminal read': {
-    const all = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')) : [];
+    const file = stateOf(value('--terminal').slice('term_'.length));
+    const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
     const from = Number(value('--cursor'));
     const limit = Number(value('--limit'));
     const tail = all.slice(from, from + limit);

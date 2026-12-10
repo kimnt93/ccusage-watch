@@ -1,16 +1,49 @@
-// Stands in for npm on a fake host. FAKE_NPM=fail makes the install fail. With FAKE_NPM_BIN set, an
-// install puts the fake ccusage in that folder, as a global npm install would.
-import { appendFileSync } from 'node:fs';
+// Stands in for npm on a fake host.
+//   `npm prefix -g` prints FAKE_NPM_PREFIX.
+//   `npm install -g <pkg>` puts the fake ccusage in FAKE_NPM_BIN, as a global install would, but
+//     fails with EACCES, as the real npm does, when FAKE_NPM_PREFIX cannot be written.
+//   `npm install -g --prefix <dir> <pkg>` puts it in <dir>/bin.
+// FAKE_NPM=fail makes any install fail with a 404; FAKE_NPM=secret fails with an error that holds a
+// token, a password in a URL and the home folder, which the plugin must not show.
+import { appendFileSync, accessSync, constants, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fakeBin } from './fake-bin.js';
 
 const argv = process.argv.slice(2);
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ tool: 'npm', argv })}\n`);
-if (argv[0] === 'prefix') {
-  process.stdout.write('/nonexistent/npm-prefix\n');
-} else if (process.env.FAKE_NPM === 'fail') {
-  process.stderr.write('npm error code E404\nnpm error 404 Not Found - demo\n');
+const fail = (...lines) => {
+  process.stderr.write(`${lines.map((line) => `npm error ${line}`).join('\n')}\n`);
   process.exitCode = 1;
+};
+const writable = (dir) => {
+  try {
+    accessSync(dir, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+if (argv[0] === 'prefix') {
+  process.stdout.write(`${process.env.FAKE_NPM_PREFIX || '/nonexistent/npm-prefix'}\n`);
+} else if (process.env.FAKE_NPM === 'fail') {
+  fail('code E404', '404 Not Found - demo');
+} else if (process.env.FAKE_NPM === 'secret') {
+  fail('code E401', 'Unable to authenticate, //registry.example/:_authToken=npm_0123456789abcdefghijklmnopqrstuv',
+    'request to https://demo:hunter2@registry.example/ccusage failed', `path ${process.env.HOME}/.npmrc`);
 } else {
-  if (process.env.FAKE_NPM_BIN) fakeBin(process.env.FAKE_NPM_BIN, 'ccusage', 'fake-ccusage.js');
-  process.stdout.write('changed 1 package in 1s\n');
+  const at = argv.indexOf('--prefix');
+  const prefix = process.env.FAKE_NPM_PREFIX;
+  if (at < 0 && prefix && !writable(prefix)) {
+    const dir = join(prefix, 'lib', 'node_modules', 'ccusage');
+    fail('code EACCES', 'syscall mkdir', `path ${dir}`, 'errno -13', `Error: EACCES: permission denied, mkdir '${dir}'`,
+      '    at demo (node:internal/demo:1:1)', 'A complete log of this run can be found in: /nonexistent/log');
+  } else {
+    const bin = at >= 0 ? join(argv[at + 1], 'bin') : process.env.FAKE_NPM_BIN;
+    if (bin) {
+      mkdirSync(bin, { recursive: true });
+      fakeBin(bin, 'ccusage', 'fake-ccusage.js');
+    }
+    process.stdout.write('changed 1 package in 1s\n');
+  }
 }

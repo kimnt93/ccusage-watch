@@ -1,5 +1,5 @@
-// The plugin's worker. It runs ccusage only when a panel asks for a refresh, and changes a host
-// only for an Update or Install the person confirmed.
+// The plugin's worker. It runs ccusage only when a panel asks for a refresh, and changes hosts
+// only for an Update or Install batch the person confirmed.
 import './lib/lean.js';
 import { createService } from './lib/service.js';
 
@@ -26,8 +26,14 @@ export default function activate(orca) {
     Object.entries({ offline, metric, by }).filter(([, value]) => value !== undefined),
   )));
   handle('config.get', ({ host }) => get().configGet({ host: String(host) }));
-  handle('config.save', ({ host, config }) => get().configSave({ host: String(host), config }));
-  handle('preview', ({ kind, host }) => get().preview({ kind: String(kind), host: String(host) }));
+  handle('config.save', ({ host, config, items }) => get().configSave({
+    host: String(host), config, items: Array.isArray(items) ? items : undefined,
+  }));
+  handle('preview', ({ kind, host, hosts }) => get().preview({
+    kind: String(kind),
+    host: String(host),
+    hosts: hosts === 'all' ? 'all' : Array.isArray(hosts) ? hosts.map(String) : undefined,
+  }));
   handle('run', ({ token }) => get().run({ token: String(token) }));
 }
 
