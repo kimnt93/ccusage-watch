@@ -146,7 +146,7 @@ export function demoState(now = Date.UTC(2026, 11, 11, 10, 30)) {
   };
   const configs = {
     'local:local': { host: 'local:local', ...configOf({
-      skip: ['antigravity'], options: { timezone: 'Europe/Berlin', order: 'desc' }, dirs: { pi: '~/.pi/agent,~/.omp/agent', codex: '/data/demo/codex' },
+      skip: ['antigravity'], options: { timezone: 'Europe/Berlin', order: 'desc' }, dirs: { omp: '~/.omp/agent', codex: '/data/demo/codex' },
     }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
     'environment:demo-pc-2': { host: 'environment:demo-pc-2', ...configOf({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp'] }) },
     'environment:demo-pc-3': { host: 'environment:demo-pc-3', ...configOf({}, { ccusage: 'ccusage', folders: ['/srv/demo/quiet-fern'] }) },

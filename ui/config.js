@@ -80,12 +80,12 @@ const touch = (ctx, kind, id, value, full = true) => {
 };
 
 // A row of the grid: what it is, its control, its default and the button that goes back to it.
-function row({ label, sub, control, def, source, atDefault, onDefault, error, mixed }) {
+function row({ label, sub, control, def, source, atDefault, onDefault, error, mixed, field }) {
   return h('div', { class: 'crow', 'data-at-default': atDefault ? '1' : '0' },
     h('div', { class: 'cname' }, h('span', { class: 'ctitle', text: label }), sub ? h('code', { class: 'csub', text: sub }) : null),
     h('div', { class: 'cctl' }, control,
       mixed ? h('span', { class: 'hint', text: 'differs between these servers; empty keeps each one\'s own' }) : null,
-      error ? h('span', { class: 'error small', role: 'alert', text: error }) : null),
+      h('span', { class: 'error small', role: 'alert', 'data-err': field ?? '', hidden: !error, text: error })),
     h('div', { class: 'cdef' }, h('span', { class: 'muted', text: `Default: ${def}` }),
       source ? h('span', { class: source.startsWith('unverified') ? 'badge warn' : 'badge', text: source.startsWith('unverified') ? 'unverified' : 'verified', title: source }) : null),
     h('button', { type: 'button', class: 'btn small', disabled: atDefault, onClick: onDefault, text: 'Use default',
@@ -127,7 +127,7 @@ export function configArea(ctx) {
     return row({
       label: o.label, sub: o.flag ?? `${o.env}${o.envValue ? `=${o.envValue}` : ''}`, control, def: o.default,
       atDefault: !mixed && (value === '' || value === false), mixed,
-      onDefault: () => set(o.type === 'bool' ? false : ''), error: errorOf(`options.${o.id}`),
+      onDefault: () => set(o.type === 'bool' ? false : ''), error: errorOf(`options.${o.id}`), field: `options.${o.id}`,
     });
   };
 
@@ -159,7 +159,7 @@ export function configArea(ctx) {
       control: h('div', { class: 'ctl-line' }, x.env || x.via ? toggle : null, input, fixedNote, suggest),
       def: x.default, source: x.verified, atDefault, mixed: dir.mixed || skip.mixed,
       onDefault: () => { touch(ctx, 'dir', x.id, '', false); touch(ctx, 'skip', x.id, '', false); ctx.render(); },
-      error: errorOf(`dirs.${x.id}`),
+      error: errorOf(`dirs.${x.id}`), field: `dirs.${x.id}`,
     });
   };
 
@@ -204,7 +204,7 @@ export function configArea(ctx) {
         type: 'text', value: v.value, placeholder: v.mixed ? 'differs' : def, spellcheck: 'false', 'aria-label': label,
         onInput: (e) => touch(ctx, kind, '', e.target.value, false), onChange: (e) => touch(ctx, kind, '', e.target.value),
       }), def: hint, atDefault: !v.mixed && !v.value, mixed: v.mixed,
-      onDefault: () => touch(ctx, kind, '', ''), error: errorOf(kind),
+      onDefault: () => touch(ctx, kind, '', ''), error: errorOf(kind), field: kind,
     });
   };
 
@@ -226,7 +226,7 @@ export function configArea(ctx) {
     h('h3', { text: 'Command preview' }),
     preview,
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn primary', disabled: state.running || Object.keys(errors).length > 0, onClick: ctx.saveConfig, text: many ? `Save for ${infos.length} servers` : 'Save' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-save': '1', disabled: state.running || Object.keys(errors).length > 0, onClick: ctx.saveConfig, text: many ? `Save for ${infos.length} servers` : 'Save' }),
       h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host, under each server\'s own key. Not secret; never sent anywhere. Used from the next Refresh, Install or Update.' })));
   ctx.state.draft.previewNode = preview;
   paint(ctx, preview);
@@ -247,6 +247,17 @@ export function paint(ctx, node) {
     return h('div', { class: 'pblock' }, names, h('pre', { class: 'code' }, ...lines),
       p.ok === false ? h('p', { class: 'error small', text: Object.values(p.errors ?? {})[0] ?? 'Not valid.' }) : null);
   }), h('p', { class: 'hint', text: 'Dimmed words are fixed by the plugin; the rest comes from Config. Environment lines are set only for the settings above that are not at their default.' }));
+  // Errors are shown where they belong without re-drawing the rows, so typing keeps its focus.
+  const errors = Object.assign({}, ...state.draft.previews.map((p) => p.errors ?? {}));
+  const area = node.closest('.config');
+  if (!area) return;
+  for (const el of area.querySelectorAll('[data-err]')) {
+    const text = errors[el.dataset.err] ?? '';
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  const save = area.querySelector('[data-save]');
+  if (save) save.disabled = state.running || Object.keys(errors).length > 0;
 }
 
 // Every setting of the ticked servers back to its default (stored only when Save is pressed).

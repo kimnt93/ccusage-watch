@@ -995,7 +995,7 @@ async function refreshPreview(ctx) {
       name: ctx.nameOf(info.host),
       ...(await ctx.ask('config.preview', { host: info.host, config: build(state, info) })),
     })));
-    if (seq !== state.draft.seq) return;
+    if (seq !== state.draft.seq || !answers.every((a) => a.preview)) return;
     state.draft.previews = answers;
   } catch {
     if (seq === state.draft.seq) state.draft.previews = [];
@@ -1011,12 +1011,12 @@ const touch = (ctx, kind, id, value, full = true) => {
 };
 
 // A row of the grid: what it is, its control, its default and the button that goes back to it.
-function row({ label, sub, control, def, source, atDefault, onDefault, error, mixed }) {
+function row({ label, sub, control, def, source, atDefault, onDefault, error, mixed, field }) {
   return h('div', { class: 'crow', 'data-at-default': atDefault ? '1' : '0' },
     h('div', { class: 'cname' }, h('span', { class: 'ctitle', text: label }), sub ? h('code', { class: 'csub', text: sub }) : null),
     h('div', { class: 'cctl' }, control,
       mixed ? h('span', { class: 'hint', text: 'differs between these servers; empty keeps each one\'s own' }) : null,
-      error ? h('span', { class: 'error small', role: 'alert', text: error }) : null),
+      h('span', { class: 'error small', role: 'alert', 'data-err': field ?? '', hidden: !error, text: error })),
     h('div', { class: 'cdef' }, h('span', { class: 'muted', text: `Default: ${def}` }),
       source ? h('span', { class: source.startsWith('unverified') ? 'badge warn' : 'badge', text: source.startsWith('unverified') ? 'unverified' : 'verified', title: source }) : null),
     h('button', { type: 'button', class: 'btn small', disabled: atDefault, onClick: onDefault, text: 'Use default',
@@ -1058,7 +1058,7 @@ function configArea(ctx) {
     return row({
       label: o.label, sub: o.flag ?? `${o.env}${o.envValue ? `=${o.envValue}` : ''}`, control, def: o.default,
       atDefault: !mixed && (value === '' || value === false), mixed,
-      onDefault: () => set(o.type === 'bool' ? false : ''), error: errorOf(`options.${o.id}`),
+      onDefault: () => set(o.type === 'bool' ? false : ''), error: errorOf(`options.${o.id}`), field: `options.${o.id}`,
     });
   };
 
@@ -1073,6 +1073,7 @@ function configArea(ctx) {
       type: 'checkbox', checked: enabled, 'aria-label': `Read ${x.label}`,
       onChange: (e) => (x.via ? touch(ctx, 'dir', x.id, e.target.checked ? x.on : '') : touch(ctx, 'skip', x.id, e.target.checked ? '' : 'skip')),
     }), h('span', { text: enabled ? 'on' : 'off' }));
+    toggle.firstChild.indeterminate = skip.mixed || (x.via && dir.mixed);
     const fixedNote = x.via ? h('span', { class: 'muted small', text: `reads ${x.on} through ${model.harnesses.find((p) => p.id === x.via).env}` }) : null;
     const input = x.via ? null : h('input', {
       type: 'text', value: dir.value, placeholder: dir.mixed ? 'differs' : x.default, spellcheck: 'false',
@@ -1089,7 +1090,7 @@ function configArea(ctx) {
       control: h('div', { class: 'ctl-line' }, x.env || x.via ? toggle : null, input, fixedNote, suggest),
       def: x.default, source: x.verified, atDefault, mixed: dir.mixed || skip.mixed,
       onDefault: () => { touch(ctx, 'dir', x.id, '', false); touch(ctx, 'skip', x.id, '', false); ctx.render(); },
-      error: errorOf(`dirs.${x.id}`),
+      error: errorOf(`dirs.${x.id}`), field: `dirs.${x.id}`,
     });
   };
 
@@ -1134,7 +1135,7 @@ function configArea(ctx) {
         type: 'text', value: v.value, placeholder: v.mixed ? 'differs' : def, spellcheck: 'false', 'aria-label': label,
         onInput: (e) => touch(ctx, kind, '', e.target.value, false), onChange: (e) => touch(ctx, kind, '', e.target.value),
       }), def: hint, atDefault: !v.mixed && !v.value, mixed: v.mixed,
-      onDefault: () => touch(ctx, kind, '', ''), error: errorOf(kind),
+      onDefault: () => touch(ctx, kind, '', ''), error: errorOf(kind), field: kind,
     });
   };
 
@@ -1156,7 +1157,7 @@ function configArea(ctx) {
     h('h3', { text: 'Command preview' }),
     preview,
     h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn primary', disabled: state.running || Object.keys(errors).length > 0, onClick: ctx.saveConfig, text: many ? `Save for ${infos.length} servers` : 'Save' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-save': '1', disabled: state.running || Object.keys(errors).length > 0, onClick: ctx.saveConfig, text: many ? `Save for ${infos.length} servers` : 'Save' }),
       h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host, under each server\'s own key. Not secret; never sent anywhere. Used from the next Refresh, Install or Update.' })));
   ctx.state.draft.previewNode = preview;
   paint(ctx, preview);
@@ -1177,6 +1178,17 @@ function paint(ctx, node) {
     return h('div', { class: 'pblock' }, names, h('pre', { class: 'code' }, ...lines),
       p.ok === false ? h('p', { class: 'error small', text: Object.values(p.errors ?? {})[0] ?? 'Not valid.' }) : null);
   }), h('p', { class: 'hint', text: 'Dimmed words are fixed by the plugin; the rest comes from Config. Environment lines are set only for the settings above that are not at their default.' }));
+  // Errors are shown where they belong without re-drawing the rows, so typing keeps its focus.
+  const errors = Object.assign({}, ...state.draft.previews.map((p) => p.errors ?? {}));
+  const area = node.closest('.config');
+  if (!area) return;
+  for (const el of area.querySelectorAll('[data-err]')) {
+    const text = errors[el.dataset.err] ?? '';
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  const save = area.querySelector('[data-save]');
+  if (save) save.disabled = state.running || Object.keys(errors).length > 0;
 }
 
 // Every setting of the ticked servers back to its default (stored only when Save is pressed).
@@ -1637,8 +1649,10 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
   }
 
   // Refresh first asks whether Keep ccusage latest has hosts to ask about (one time per host).
+  let asking = false;
   async function refresh() {
-    if (state.running) return;
+    if (state.running || asking) return;
+    asking = true;
     try {
       const answer = await ask('consent.get', {});
       if (answer?.ok && answer.needed) {
@@ -1647,6 +1661,8 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
       }
     } catch {
       // The consent is not needed to read usage: without it no host is updated.
+    } finally {
+      asking = false;
     }
     startRefresh();
   }
@@ -1724,7 +1740,7 @@ function createApp({ ask, root = document.getElementById('app'), now = () => Dat
     if (NAMES.some(([id]) => id === settings.modelNames)) state.names = settings.modelNames;
     if (settings.legend) state.legend = { ...state.legend, ...settings.legend };
     if (settings.ranges) state.ranges = { ...state.ranges, ...settings.ranges };
-    if ('hosts' in settings) state.filter = settings.hosts;
+    if (settings.hosts === null || (Array.isArray(settings.hosts) && settings.hosts.every((key) => typeof key === 'string'))) state.filter = settings.hosts;
     if (settings.latest) state.latest = settings.latest;
     if (settings.consent) state.consent = settings.consent;
   }

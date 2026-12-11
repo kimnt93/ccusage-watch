@@ -70,7 +70,9 @@ function standIn(data, shot) {
       title: `${kind === 'install' ? 'Install' : 'Update'} ccusage ${data.latest.version} on ${items.length === 1 ? items[0].name : `${items.length} hosts`}?`,
       detail: `Runs the command below on each host listed, each on its own with a limit of 10 min, then ccusage --version. Which npm command runs is decided on the host. npm downloads the package from the npm registry. ${data.latest.version} is the version npm reported at the last Check for updates.` };
   };
+  const calls = (window.calls = []);
   window.orca = { plugin: { request: async (name, input) => {
+    calls.push([name, input]);
     if (name === 'settings.get') return { ...settings, latest, consent };
     if (name === 'settings.set') {
       const { legend, ranges, ...rest } = input;
@@ -107,6 +109,10 @@ function standIn(data, shot) {
     if (name === 'config.get') {
       const stored = data.configs[input.host];
       return stored ?? data.configs['environment:demo-pc-3'];
+    }
+    if (name === 'config.preview' && shot.previewUrl) {
+      // The tests answer this with the real worker, so the preview on the page is the real one.
+      return (await fetch(shot.previewUrl, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(input) })).json();
     }
     if (name === 'config.preview') return { ok: true, errors: {}, config: input.config, preview: data.configs[input.host]?.preview ?? data.configs['environment:demo-pc-3'].preview };
     if (name === 'config.save') return { ok: true, saved: [] };
