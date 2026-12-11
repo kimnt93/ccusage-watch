@@ -4,7 +4,7 @@
   "publisher": "kimnt93",
   "name": "ccusage-watch",
   "version": "1.3.0",
-  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session. Runs ccusage only when you press Refresh; can install or update ccusage on the hosts you pick when you confirm. Runs with your user account's access and keeps usage in memory.",
+  "description": "Token use and ccusage's cost estimate per host, by day, week, month and session, with a multi-select legend, host filter and ranges. Runs ccusage only when you press Refresh; Check for updates asks npm once on this machine; can install or update ccusage on the hosts you pick when you confirm, or keep it latest on hosts you allowed once. Runs with your user account's access and keeps usage in memory.",
   "author": {
     "name": "kimnt93",
     "url": "https://github.com/kimnt93"
@@ -52,39 +52,39 @@
     ]
   },
   "cover": {
-    "path": "images/cover.png",
-    "alt": "ccusage-watch showing token and cost totals, weekly cost bars stacked by machine with a tooltip for one week, and a legend. Demo data."
+    "path": "images/chart-legend-dark.png",
+    "alt": "Totals and daily cost bars stacked by model, with three series chosen in the legend and a tooltip for one day. Demo data."
   },
   "screenshots": [
     {
-      "path": "images/overview.png",
-      "alt": "All hosts by day: totals, a per-host table, and token bars stacked by harness with a tooltip listing each harness's input, output, cache and cost. Demo data.",
-      "caption": "Tokens by harness, with a full tooltip (demo data)"
+      "path": "images/hosts-select-dark.png",
+      "alt": "Hosts dropdown open: a search box, All, a checkbox per host, and chips for the chosen hosts. Demo data.",
+      "caption": "Hosts filter: search, All and chips (demo data)"
     },
     {
-      "path": "images/models.png",
-      "alt": "Weekly cost stacked by model: the six largest models and a grey Other, with a note naming the folded models and a tooltip. Demo data.",
-      "caption": "Cost by model, top six and Other (demo data)"
+      "path": "images/updates-check-dark.png",
+      "alt": "Versions panel after Check for updates: installed and latest version and a status for each host. Demo data.",
+      "caption": "Check for updates, a status per host (demo data)"
     },
     {
-      "path": "images/light.png",
-      "alt": "The monthly view in Orca's light theme with a cost tooltip, one host that could not be reached and one skipped agent. Demo data.",
-      "caption": "Monthly totals, light theme (demo data)"
+      "path": "images/consent-dark.png",
+      "alt": "One-time consent for Keep ccusage latest: each host ticked and the exact pinned install command. Demo data.",
+      "caption": "One-time consent for Keep ccusage latest (demo data)"
     },
     {
-      "path": "images/servers.png",
-      "alt": "Servers ticked with All servers, Config for three of them, and one result line per server while an update runs: done, failed, running, skipped. Demo data.",
-      "caption": "Config, Install and Update on several servers at once (demo data)"
+      "path": "images/config-dark.png",
+      "alt": "Config area: each setting's default, Use default buttons, harness folder rows and the command preview. Demo data.",
+      "caption": "Config with defaults and a command preview (demo data)"
     },
     {
-      "path": "images/confirm-batch.png",
-      "alt": "The confirmation for a batch: each server it will touch with the npm commands and the rule, and the servers it will skip with the reason. Demo data.",
-      "caption": "One confirmation for the whole batch (demo data)"
+      "path": "images/models-merged-dark.png",
+      "alt": "Weekly cost by model with Merged names; the tooltip lists the original names folded into one label. Demo data.",
+      "caption": "Merged model names with the folded names (demo data)"
     },
     {
-      "path": "images/install-fix.png",
-      "alt": "The result of an install where npm's global folder is not writable: installed to ~/.local instead, with ccusage's version. Demo data.",
-      "caption": "Install falls back to ~/.local when npm's folder is not writable (demo data)"
+      "path": "images/updates-running-dark.png",
+      "alt": "Update all outdated running, one line per host: done, running and failed. Demo data.",
+      "caption": "Update all outdated, one line per host (demo data)"
     }
   ]
 }

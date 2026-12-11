@@ -173,7 +173,7 @@ const MODEL = { settings: { by: 'model' } };
 export const SHOTS = [
   { name: 'chart-legend', size: [1280, 1500], checked: true, settings: { by: 'model' },
     steps: [...REFRESH, { item: 'claude-sonnet-4-5' }, { item: 'gpt-5-codex', ctrl: true }, { item: 'gemini-2.5-flash', ctrl: true }, { hover: 14 }] },
-  { name: 'hosts-select', size: [1280, 760], checked: true,
+  { name: 'hosts-select', size: [1280, 900], checked: true,
     steps: [...REFRESH, { click: '.hf-trigger' }, { hostbox: 'pc-3' }, { hostbox: 'pc-5' }, { type: ['.hf-search', 'pc-'] }] },
   { name: 'range', size: [1280, 900], checked: true, steps: [...REFRESH, { click: '.rangepick .btn' },
     { type: ['.rp-custom input[aria-label="From date"]', '2026-11-01'], event: 'change' }, { type: ['.rp-custom input[aria-label="To date"]', '2026-11-30'], event: 'change' }] },
