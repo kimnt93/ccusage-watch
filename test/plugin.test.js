@@ -550,7 +550,7 @@ test('Config is checked before it is stored, and a skipped agent is left out of 
 });
 
 const DEFAULTS = {
-  offline: false, keepLatest: true, metric: 'cost', by: 'machine', hosts: null,
+  offline: false, keepLatest: true, metric: 'cost', by: 'machine', modelNames: 'merged', hosts: null,
   legend: { machine: null, harness: null, model: null },
   ranges: { daily: '30d', weekly: '120d', monthly: 'all', sessions: 'all' },
 };

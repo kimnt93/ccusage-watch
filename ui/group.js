@@ -204,13 +204,22 @@ const fromSplit = ([input, output, cacheWrite, cacheRead, total, cost]) => ({
 export function dayParts(day, by, host) {
   if (by === 'machine') return [[host, addInto(zero(), day)]];
   const parts = Object.entries((by === 'harness' ? day.byAgent : day.byModel) ?? {})
-    .map(([name, values]) => [name, fromSplit(values)]);
+    .map(([name, values]) => [name, { ...fromSplit(values), ...(by === 'model' && day.variants?.[name] ? { variants: day.variants[name] } : {}) }]);
   const rest = zero();
   for (const kind of KINDS) {
     rest[kind] = Math.max(0, (day[kind] ?? 0) - parts.reduce((a, [, p]) => a + p[kind], 0));
   }
   if (rest.total > 0 || rest.cost > 1e-9) parts.push([REST[by], rest]);
   return parts;
+}
+
+// original model name -> [tokens, cost], added up.
+function addVariants(into = {}, from) {
+  for (const [name, [tokens, cost]] of Object.entries(from)) {
+    const [t, c] = into[name] ?? [0, 0];
+    into[name] = [t + tokens, c + cost];
+  }
+  return into;
 }
 
 function slot(map, name) {
@@ -225,7 +234,7 @@ function slot(map, name) {
 // One row per period for the stacked chart. by: machine | harness | model; metric: cost | tokens.
 // Groups are ranked by the metric over the whole range; past the top six, harnesses and models
 // are folded into Other. Each row keeps every group's own figures for the tooltip. select is the
-// legend choice, a Set of series names or null for all: it only decides what each row holds, never
+// legend choice, a list of series names or null for all: it only decides what each row holds, never
 // the ranking, so a series that is switched off keeps its place and its colour. Other is a series
 // like the rest. total is the sum of what is selected over the whole range.
 export function stackBy(entries, { view, range, today, by, metric, select = null }) {
@@ -241,7 +250,8 @@ export function stackBy(entries, { view, range, today, by, metric, select = null
         periods.set(period, row);
       }
       for (const [name, figures] of dayParts(day, by, host)) {
-        addInto(slot(row.groups, name), figures);
+        const group = addInto(slot(row.groups, name), figures);
+        if (figures.variants) group.variants = addVariants(group.variants, figures.variants);
         addInto(slot(totals, name), figures);
       }
     }
@@ -254,7 +264,14 @@ export function stackBy(entries, { view, range, today, by, metric, select = null
   const folded = new Set(fold ? ranked.slice(TOP) : []);
   const series = [...(fold ? ranked.slice(0, TOP) : ranked), ...(fold ? [OTHER] : []), ...(totals.has(rest) ? [rest] : [])];
   const seriesOf = (name) => (folded.has(name) ? OTHER : name);
-  const wanted = (name) => !select || select.has(name);
+  // The legend choice, as stored: names no longer in the data are ignored, and a choice that matches
+  // nothing at all means everything. An empty list is "none".
+  let chosen = null;
+  if (select) {
+    const set = new Set(select.filter((name) => series.includes(name)));
+    chosen = set.size || !select.length ? set : null;
+  }
+  const wanted = (name) => !chosen || chosen.has(name);
   const sum = zero();
   const shaped = [...periods.values()].map(({ groups, ...row }) => {
     const sums = new Map();
@@ -275,5 +292,5 @@ export function stackBy(entries, { view, range, today, by, metric, select = null
   const rows = view === 'daily' && shaped.length > 1
     ? fillDays(shaped).map((row) => ({ parts: [], all: [], ...zero(), ...row }))
     : shaped;
-  return { rows, series, folded: [...folded], rest: totals.has(rest) ? rest : null, seriesOf, total: sum };
+  return { rows, series, folded: [...folded], rest: totals.has(rest) ? rest : null, seriesOf, total: sum, selected: chosen };
 }
