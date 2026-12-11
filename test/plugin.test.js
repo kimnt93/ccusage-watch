@@ -528,7 +528,7 @@ test('Config saved for several hosts is stored once under each host key, all or 
   assert.deepEqual((await f.handlers['config.get']({ host: 'environment:env-farm' })).config.skip, ['pi']);
   assert.equal((await f.handlers['config.get']({ host: 'environment:env-lab' })).config.ccusage, '/opt/demo/ccusage');
   assert.deepEqual((await f.handlers['config.get']({ host: 'environment:env-cold' })).config.skip, [], 'a host not in the batch is untouched');
-  assert.deepEqual(f.stored.get('hosts')['environment:env-farm'], { ccusage: 'ccusage', folder: '', skip: ['pi'] });
+  assert.deepEqual(f.stored.get('hosts')['environment:env-farm'], { ccusage: 'ccusage', folder: '', skip: ['pi'], options: {}, dirs: {} });
 });
 
 test('Config is checked before it is stored, and a skipped agent is left out of the load', async (t) => {
@@ -539,7 +539,7 @@ test('Config is checked before it is stored, and a skipped agent is left out of 
   assert.equal(stored.size, 0);
   await assert.rejects(() => handlers['config.save']({ host: '--x', config: {} }));
   assert.equal((await handlers['config.save']({ host: 'local:local', config: { skip: ['antigravity'], tz: 'UTC', env: { PATH: '/tmp' } } })).ok, true);
-  assert.deepEqual(stored.get('hosts'), { 'local:local': { ccusage: '', folder: '', skip: ['antigravity'] } }, 'fields 1.0.1 no longer has are not stored');
+  assert.deepEqual(stored.get('hosts'), { 'local:local': { ccusage: '', folder: '', skip: ['antigravity'], options: {}, dirs: {} } }, 'fields 1.0.1 no longer has are not stored');
   const got = await handlers['config.get']({ host: 'local:local' });
   assert.deepEqual(got.config.skip, ['antigravity']);
   assert.equal(got.version, '20.1.3');

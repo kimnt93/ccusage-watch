@@ -33,6 +33,7 @@ export default function activate(orca) {
     token: String(token), allowed: Array.isArray(allowed) ? allowed : [],
   }));
   handle('config.get', ({ host }) => get().configGet({ host: String(host) }));
+  handle('config.preview', ({ host, config }) => get().configPreview({ host: String(host), config }));
   handle('config.save', ({ host, config, items }) => get().configSave({
     host: String(host), config, items: Array.isArray(items) ? items : undefined,
   }));

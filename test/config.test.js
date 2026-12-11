@@ -57,11 +57,11 @@ test('good values pass and are kept tidy; only left-out agents become variables'
   const config = validate({
     ccusage: ' /opt/tools/bin/ccusage ', folder: '/srv/My Projects/app', skip: ['zcode', 'antigravity', 'zcode'],
   });
-  assert.deepEqual(config, { ccusage: '/opt/tools/bin/ccusage', folder: '/srv/My Projects/app', skip: ['antigravity', 'zcode'] });
+  assert.deepEqual(config, { ccusage: '/opt/tools/bin/ccusage', folder: '/srv/My Projects/app', skip: ['antigravity', 'zcode'], options: {}, dirs: {} });
   assert.deepEqual(envFor(config, ['GEMINI_DATA_DIR']), {
     ANTIGRAVITY_DATA_DIR: SKIP_PATH, ZCODE_HOME: SKIP_PATH, GEMINI_DATA_DIR: SKIP_PATH,
   });
-  assert.deepEqual(validate(null), { ccusage: '', folder: '', skip: [] });
+  assert.deepEqual(validate(null), { ccusage: '', folder: '', skip: [], options: {}, dirs: {} });
 });
 
 test('a Config stored by 1.0.0 still loads: its data paths and TZ are dropped, the rest kept', () => {
@@ -69,7 +69,7 @@ test('a Config stored by 1.0.0 still loads: its data paths and TZ are dropped, t
     ccusage: 'ccusage', folder: '/srv/demo/main', tz: 'Asia/Ho_Chi_Minh',
     env: { PI_AGENT_DIR: '$HOME/.pi/agent,$HOME/.omp/agent', PATH: '/tmp' }, skip: ['antigravity'],
   };
-  assert.deepEqual(validate(old), { ccusage: 'ccusage', folder: '/srv/demo/main', skip: ['antigravity'] });
+  assert.deepEqual(validate(old), { ccusage: 'ccusage', folder: '/srv/demo/main', skip: ['antigravity'], options: {}, dirs: {} });
   assert.doesNotMatch(loadScript(validate(old)), /PI_AGENT_DIR|TZ|PATH=(?!"\$HOME\/\.local\/bin:\$PATH")/);
 });
 

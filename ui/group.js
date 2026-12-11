@@ -37,15 +37,44 @@ export function periodLabel(key, view) {
   return view === 'weekly' ? `Week of ${day}` : day;
 }
 
-// The first day a range keeps, or null for all time. today is YYYY-MM-DD.
-function rangeStart(range, today) {
-  const days = { '7d': 7, '30d': 30, '90d': 90, '365d': 365 }[range];
-  return days ? fromDay(toDay(today) - (days - 1) * 86_400_000) : null;
+// A range is a preset or { from, to } of calendar days. Presets count today as the last day.
+export const PRESETS = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'],
+  ['120d', 'Last 120 days'], ['1y', 'Last year'], ['all', 'All time']];
+const PRESET_DAYS = { '7d': 7, '30d': 30, '90d': 90, '120d': 120, '1y': 365 };
+// Daily: last 30 days, Weekly: last 120 days, Monthly: all of it. Sessions keeps All time.
+export const DEFAULT_RANGES = { daily: '30d', weekly: '120d', monthly: 'all', sessions: 'all' };
+
+// The first and last day a range keeps, either of them null when it has no limit. today is YYYY-MM-DD.
+export function rangeBounds(range, today) {
+  if (range && typeof range === 'object') return [range.from, range.to];
+  const days = PRESET_DAYS[range];
+  return [days ? fromDay(toDay(today) - (days - 1) * 86_400_000) : null, null];
+}
+
+const REAL_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isDay = (text) => REAL_DAY.test(text) && fromDay(toDay(text)) === text;
+
+// A custom range as the person typed it: both days given, real, and from on or before to.
+export function checkRange(from, to) {
+  if (!from || !to) return { ok: false, error: 'Pick both a from and a to date.' };
+  if (!isDay(from) || !isDay(to)) return { ok: false, error: 'Use real calendar dates.' };
+  if (from > to) return { ok: false, error: 'The from date must be on or before the to date.' };
+  return { ok: true, range: { from, to } };
+}
+
+// "14 Nov – 13 Dec 2026", in the days the page was given (the person's local calendar).
+export function rangeText(range, today) {
+  const [from, to] = rangeBounds(range, today);
+  if (!from && !to) return 'all time';
+  const end = to ?? today;
+  const short = (day) => `${+day.slice(8, 10)} ${MONTHS[+day.slice(5, 7) - 1]}`;
+  const first = from ? (from.slice(0, 4) === end.slice(0, 4) ? short(from) : `${short(from)} ${from.slice(0, 4)}`) : 'the start';
+  return `${first} – ${short(end)} ${end.slice(0, 4)}`;
 }
 
 export function inRange(days, range, today) {
-  const start = rangeStart(range, today);
-  return start ? days.filter((d) => d.date >= start) : days;
+  const [from, to] = rangeBounds(range, today);
+  return days.filter((d) => (!from || d.date >= from) && (!to || d.date <= to));
 }
 
 export function groupDays(days, view) {
@@ -134,8 +163,8 @@ export function mergeReports(entries) {
 }
 
 export function sessionsInRange(sessions, range, today) {
-  const start = rangeStart(range, today);
-  return start ? sessions.filter((s) => s.last.slice(0, 10) >= start) : sessions;
+  const [from, to] = rangeBounds(range, today);
+  return sessions.filter((s) => (!from || s.last.slice(0, 10) >= from) && (!to || s.last.slice(0, 10) <= to));
 }
 
 const SORTERS = {
@@ -195,8 +224,11 @@ function slot(map, name) {
 
 // One row per period for the stacked chart. by: machine | harness | model; metric: cost | tokens.
 // Groups are ranked by the metric over the whole range; past the top six, harnesses and models
-// are folded into Other. Each row keeps every group's own figures for the tooltip.
-export function stackBy(entries, { view, range, today, by, metric }) {
+// are folded into Other. Each row keeps every group's own figures for the tooltip. select is the
+// legend choice, a Set of series names or null for all: it only decides what each row holds, never
+// the ranking, so a series that is switched off keeps its place and its colour. Other is a series
+// like the rest. total is the sum of what is selected over the whole range.
+export function stackBy(entries, { view, range, today, by, metric, select = null }) {
   const key = metric === 'tokens' ? 'total' : 'cost';
   const periods = new Map();
   const totals = new Map();
@@ -205,10 +237,9 @@ export function stackBy(entries, { view, range, today, by, metric }) {
       const period = periodOf(day.date, view);
       let row = periods.get(period);
       if (!row) {
-        row = { key: period, label: periodLabel(period, view), ...zero(), groups: new Map() };
+        row = { key: period, label: periodLabel(period, view), groups: new Map() };
         periods.set(period, row);
       }
-      addInto(row, day);
       for (const [name, figures] of dayParts(day, by, host)) {
         addInto(slot(row.groups, name), figures);
         addInto(slot(totals, name), figures);
@@ -223,19 +254,26 @@ export function stackBy(entries, { view, range, today, by, metric }) {
   const folded = new Set(fold ? ranked.slice(TOP) : []);
   const series = [...(fold ? ranked.slice(0, TOP) : ranked), ...(fold ? [OTHER] : []), ...(totals.has(rest) ? [rest] : [])];
   const seriesOf = (name) => (folded.has(name) ? OTHER : name);
+  const wanted = (name) => !select || select.has(name);
+  const sum = zero();
   const shaped = [...periods.values()].map(({ groups, ...row }) => {
     const sums = new Map();
     for (const [name, figures] of groups) addInto(slot(sums, seriesOf(name)), figures);
+    const parts = series.filter((name) => sums.has(name) && wanted(name)).map((name) => ({ name, ...sums.get(name) }))
+      .filter((part) => part.total > 0 || part.cost > 0);
+    const figures = parts.reduce((a, part) => addInto(a, part), zero());
+    addInto(sum, figures);
     return {
       ...row,
-      parts: series.filter((name) => sums.has(name)).map((name) => ({ name, ...sums.get(name) }))
-        .filter((part) => part.total > 0 || part.cost > 0),
-      all: [...groups].map(([name, figures]) => ({ name, series: seriesOf(name), ...figures }))
+      ...figures,
+      parts,
+      all: [...groups].map(([name, values]) => ({ name, series: seriesOf(name), ...values }))
+        .filter((group) => wanted(group.series))
         .sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name)),
     };
   }).sort((a, b) => b.key.localeCompare(a.key));
   const rows = view === 'daily' && shaped.length > 1
-    ? fillDays(shaped).map((row) => ({ parts: [], all: [], ...row }))
+    ? fillDays(shaped).map((row) => ({ parts: [], all: [], ...zero(), ...row }))
     : shaped;
-  return { rows, series, folded: [...folded], rest: totals.has(rest) ? rest : null };
+  return { rows, series, folded: [...folded], rest: totals.has(rest) ? rest : null, seriesOf, total: sum };
 }
