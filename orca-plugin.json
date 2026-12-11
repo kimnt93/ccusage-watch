@@ -3,7 +3,7 @@
   "id": "ccusage-watch",
   "publisher": "kimnt93",
   "name": "ccusage-watch",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Token use and ccusage's cost estimate per host, by day, week, month and session, with a multi-select legend, host filter and ranges. Runs ccusage only when you press Refresh; Check for updates asks npm once on this machine; can install or update ccusage on the hosts you pick when you confirm, or keep it latest on hosts you allowed once. Runs with your user account's access and keeps usage in memory.",
   "author": {
     "name": "kimnt93",

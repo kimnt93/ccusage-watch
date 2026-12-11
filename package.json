@@ -1,6 +1,6 @@
 {
   "name": "ccusage-watch",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "description": "ccusage token use and estimated cost per Orca host, loaded only on request",
   "license": "MIT",
