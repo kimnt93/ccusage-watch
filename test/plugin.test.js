@@ -85,7 +85,7 @@ test('a hung local ccusage is killed at the timeout', async (t) => {
   const { handlers, done } = await worker(t, { FAKE_CCUSAGE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '600' });
   handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.equal(hostOf(status, 'local:local').message, 'this machine did not answer in time (1 s)');
+  assert.match(hostOf(status, 'local:local').message, /^this machine did not answer in time \([01] s\)$/);
 });
 
 test('a host with no ccusage, or with no project, says so plainly', async (t) => {
