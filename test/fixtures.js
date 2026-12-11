@@ -39,13 +39,19 @@ function session(id, agent, project, last, parts) {
   return { ...r, agent, metadata: { projectPath: project, lastActivity: last } };
 }
 
-export function ccusageOutput({ evil = false } = {}) {
+export function ccusageOutput({ evil = false, placeholder = false } = {}) {
   const daily = [
     row('2026-11-02', [['claude', [part('model-a', 10, 20, 30, 1000, 1.5)]]]),
     row('2026-11-03', [['claude', [part('model-a', 5, 5, 5, 100, 0.25)]], ['codex', [part('model-b', 1, 2, 3, 4, 0.5)], 7]]),
     row('2026-11-09', [['pi', [part('model-b', 100, 200, 0, 0, 2)]]]),
     row('2026-12-01', [['codex', [part('model-b', 1, 1, 1, 1, 0.01)]]]),
   ];
+  // What ccusage 20.0.49 printed for two Gemini models it had no name for.
+  if (placeholder) {
+    daily.push(row('2026-12-02', [['gemini', [
+      part('model_placeholder_m525', 10, 20, 0, 100, 0.4), part('model_placeholder_m526', 5, 5, 0, 50, 0.1), part('gemini-4-neon', 1, 1, 0, 0, 0.05),
+    ]]]));
+  }
   const sessions = [
     session('11111111-1111-4111-8111-111111111111', 'claude', '/work/demo/alpha', '2026-11-03T10:00:00.000Z', [part('model-a', 15, 25, 35, 1100, 1.75)]),
     session('22222222-2222-4222-8222-222222222222', 'pi', evil ? '/work/<img src=x onerror="window.pwned=1">' : '/work/demo/beta', '2026-11-09T08:00:00.000Z', [part(evil ? '<b id="bold">model</b>' : 'model-b', 100, 200, 0, 0, 2)]),

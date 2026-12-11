@@ -14,81 +14,10 @@ import { fakeBin } from './fake-bin.js';
 import { ccusageOutput } from './fixtures.js';
 import { normalize } from '../lib/report.js';
 import { installText } from '../lib/scripts.js';
+import {
+  PRISTINE, ENVS, findChrome, fleet, hostOf, npmCalls, scratch, server, terminals, worker,
+} from './helpers.js';
 
-const PRISTINE = { ...process.env };
-
-function scratch(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'ccusage-watch-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-// tools: what the fake remote host has on its PATH besides /usr/bin and /bin.
-async function worker(t, env = {}, tools = ['ccusage', 'npm', 'node']) {
-  const dir = scratch(t);
-  const log = join(dir, 'calls.jsonl');
-  const host = join(dir, 'host-bin');
-  mkdirSync(host);
-  if (tools.includes('ccusage')) fakeBin(host, 'ccusage', 'fake-ccusage.js');
-  if (tools.includes('npm')) fakeBin(host, 'npm', 'fake-npm.js');
-  if (tools.includes('node')) symlinkSync(process.execPath, join(host, 'node'));
-  const home = join(dir, 'home');
-  mkdirSync(home);
-  const prefix = join(dir, 'npm-prefix');
-  mkdirSync(prefix);
-  Object.assign(process.env, {
-    CCUSAGE_WATCH_ORCA: fakeBin(dir, 'orca', 'fake-orca.js'),
-    CCUSAGE_WATCH_CCUSAGE: fakeBin(dir, 'ccusage', 'fake-ccusage.js'),
-    CCUSAGE_WATCH_POLL_MS: '50',
-    CCUSAGE_WATCH_RETRY_MS: '50',
-    FAKE_LOG: log,
-    FAKE_STATE: join(dir, 'terminal.txt'),
-    FAKE_HOST_PATH: `${host}:/usr/bin:/bin`,
-    FAKE_HOME: home,
-    FAKE_NPM_BIN: host,
-    FAKE_NPM_PREFIX: prefix,
-    ...env,
-  });
-  const module = await import(`../worker.js?${Math.random()}`);
-  const handlers = {};
-  const stored = new Map();
-  const storage = { call: async (method, { key, value }) => {
-    if (method === 'storage.set') stored.set(key, structuredClone(value));
-    return method === 'storage.get' ? { value: stored.get(key) } : {};
-  } };
-  module.default({ panels: { handle: (name, handler) => { handlers[name] = handler; } }, host: storage });
-  t.after(() => {
-    module.deactivate();
-    process.env = { ...PRISTINE };
-  });
-  const calls = () => {
-    try {
-      return readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    } catch {
-      return [];
-    }
-  };
-  async function done() {
-    for (let i = 0; i < 400; i += 1) {
-      const status = handlers.status();
-      if (status.job && !status.running) return status;
-      await sleep(25);
-    }
-    throw new Error('refresh never finished');
-  }
-  function take(status, host) {
-    const entry = status.hosts.find((h) => h.key === host);
-    let text = '';
-    for (let part = 0; part < entry.parts; part += 1) {
-      text += handlers.take({ job: status.job, host, part }).text;
-    }
-    return JSON.parse(text);
-  }
-  return { module, handlers, calls, done, take, home, stored, prefix, host, dir };
-}
-
-const terminals = (calls, verb) => calls.filter((c) => c.tool === 'orca' && c.argv[0] === 'terminal' && c.argv[1] === verb);
-const hostOf = (status, key) => status.hosts.find((h) => h.key === key);
 
 test('nothing runs until Refresh: loading, opening and asking status start nothing', async (t) => {
   const { handlers, calls } = await worker(t);
@@ -220,7 +149,6 @@ async function refreshed(t, env, tools) {
   await w.done();
   return w;
 }
-const npmCalls = (calls) => calls.filter((c) => c.tool === 'npm');
 
 test('Update runs only with a confirmation token from the preview, once', async (t) => {
   const { handlers, calls, done, prefix } = await worker(t);
@@ -232,7 +160,7 @@ test('Update runs only with a confirmation token from the preview, once', async 
   assert.deepEqual(npmCalls(calls()), [], 'nothing ran without a confirmation');
 
   const preview = await handlers.preview({ kind: 'update', host: 'environment:env-farm' });
-  assert.equal(preview.title, 'Install ccusage 20.0.49 on farm?');
+  assert.equal(preview.title, 'Install ccusage 20.1.3 on farm?');
   assert.deepEqual(preview.items.map((i) => i.key), ['environment:env-farm']);
   assert.equal(preview.items[0].command, installText({ ccusage: '' }));
   assert.deepEqual(preview.skipped, []);
@@ -240,8 +168,8 @@ test('Update runs only with a confirmation token from the preview, once', async 
   assert.equal(handlers.run({ token: preview.token }).kind, 'update');
   const status = await done();
   assert.equal(hostOf(status, 'environment:env-farm').state, 'ok');
-  assert.equal(hostOf(status, 'environment:env-farm').message, `ccusage 20.0.49 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.0.49`);
-  assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.0.49']]);
+  assert.equal(hostOf(status, 'environment:env-farm').message, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
+  assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.1.3']]);
   assert.equal(terminals(calls(), 'create').length, before + 1);
   assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
   assert.deepEqual(handlers.run({ token: preview.token }), { refused: 'not_confirmed' }, 'a token works once');
@@ -293,7 +221,7 @@ test('Install runs the confirmed npm install once, shows the version and loads t
   const { handlers, calls, done, take, prefix } = await refreshed(t, {}, ['npm', 'node']);
   assert.deepEqual(handlers.run({ token: 'made-up' }), { refused: 'not_confirmed' });
   const preview = await handlers.preview({ kind: 'install', host: 'environment:env-farm' });
-  assert.equal(preview.title, 'Install ccusage 20.0.49 on farm?');
+  assert.equal(preview.title, 'Install ccusage 20.1.3 on farm?');
   assert.equal(preview.items[0].command, installText({ ccusage: '' }));
   assert.match(preview.detail, /then loads each host's usage once/);
   assert.deepEqual(npmCalls(calls()), [], 'nothing ran before the confirmation');
@@ -307,9 +235,9 @@ test('Install runs the confirmed npm install once, shows the version and loads t
   assert.equal(status.hosts.length, 1);
   const farm = hostOf(status, 'environment:env-farm');
   assert.equal(farm.state, 'ok');
-  assert.equal(farm.note, `ccusage 20.0.49 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.0.49`);
+  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
   assert.equal(take(status, 'environment:env-farm').sessionCount, ccusageOutput().session.length);
-  assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.0.49']]);
+  assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.1.3']]);
   assert.equal(calls().filter((c) => c.tool === 'ccusage' && c.argv[0] === 'daily').length, loadsBefore + 1, 'loaded once');
   assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
   assert.deepEqual(handlers.run({ token: preview.token }), { refused: 'not_confirmed' }, 'a token works once');
@@ -370,9 +298,9 @@ test('Install into ~/.local when npm prefix is not writable: the rule, the comma
   const farm = await installOn(w);
   assert.equal(farm.state, 'ok');
   assert.equal(farm.fix, 'local');
-  assert.equal(farm.note, `ccusage 20.0.49 installed on farm: npm prefix ${prefix} is not writable, installed to ~/.local instead; ccusage --version says: ccusage 20.0.49`);
+  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is not writable, installed to ~/.local instead; ccusage --version says: ccusage 20.1.3`);
   assert.deepEqual(npmCalls(w.calls()).map((c) => c.argv), [
-    ['prefix', '-g'], ['install', '-g', '--prefix', `${w.home}/.local`, 'ccusage@20.0.49'],
+    ['prefix', '-g'], ['install', '-g', '--prefix', `${w.home}/.local`, 'ccusage@20.1.3'],
   ]);
   assert.ok(existsSync(join(w.home, '.local', 'bin', 'ccusage')), 'installed under the user home only');
   assert.ok(!existsSync(join(prefix, 'lib')), 'nothing was written to the read-only prefix');
@@ -410,7 +338,7 @@ test('Install uses npm install -g when the npm prefix is writable, and says so',
   await w.done();
   const farm = await installOn(w);
   assert.equal(farm.fix, 'global');
-  assert.deepEqual(npmCalls(w.calls()).map((c) => c.argv).at(-1), ['install', '-g', 'ccusage@20.0.49']);
+  assert.deepEqual(npmCalls(w.calls()).map((c) => c.argv).at(-1), ['install', '-g', 'ccusage@20.1.3']);
   assert.ok(!existsSync(join(w.home, '.local')), 'nothing under ~/.local');
 });
 
@@ -447,7 +375,7 @@ test('without the fix a read-only prefix really fails with EACCES, which the mes
   const bin = fakeBin(dir, 'npm', 'fake-npm.js');
   const result = (() => {
     try {
-      execFileSync(bin, ['install', '-g', 'ccusage@20.0.49'], { env: { ...process.env, FAKE_NPM_PREFIX: prefix }, stdio: 'pipe' });
+      execFileSync(bin, ['install', '-g', 'ccusage@20.1.3'], { env: { ...process.env, FAKE_NPM_PREFIX: prefix }, stdio: 'pipe' });
       return '';
     } catch (error) {
       return String(error.stderr);
@@ -459,42 +387,6 @@ test('without the fix a read-only prefix really fails with EACCES, which the mes
 
 // ---- Several servers at once ----
 
-// One fake server of its own: its tools, home and npm prefix.
-function server(dir, name, { tools = ['npm', 'node'], ccusage = false, ...more } = {}) {
-  const base = join(dir, name);
-  const bin = join(base, 'bin');
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(join(base, 'home'));
-  mkdirSync(join(base, 'prefix'));
-  if (ccusage) fakeBin(bin, 'ccusage', 'fake-ccusage.js');
-  if (tools.includes('npm')) fakeBin(bin, 'npm', 'fake-npm.js');
-  if (tools.includes('node')) symlinkSync(process.execPath, join(bin, 'node'));
-  return {
-    FAKE_HOST_PATH: `${bin}:/usr/bin:/bin`, FAKE_HOME: join(base, 'home'), FAKE_NPM_BIN: bin, FAKE_NPM_PREFIX: join(base, 'prefix'),
-    ...more,
-  };
-}
-
-const ENVS = JSON.stringify([
-  { id: 'env-farm', name: 'farm', runtimeId: 'rt-farm' },
-  { id: 'env-lab', name: 'lab', runtimeId: 'rt-lab' },
-  { id: 'env-cold', name: 'cold-box', runtimeId: 'rt-cold' },
-  { id: 'env-slow', name: 'slow-box', runtimeId: 'rt-slow' },
-]);
-
-async function fleet(t, byEnv, env = {}) {
-  const w = await worker(t, { FAKE_ENVIRONMENTS: ENVS, ...env }, ['npm', 'node']);
-  const servers = Object.fromEntries(Object.entries(byEnv).map(([id, options]) => [id, server(w.dir, id, options)]));
-  const file = join(w.dir, 'by-env.json');
-  process.env.FAKE_BY_ENV_FILE = file;
-  const save = () => writeFileSync(file, JSON.stringify(servers));
-  save();
-  const set = (id, change) => {
-    servers[id] = { ...servers[id], ...change };
-    save();
-  };
-  return { ...w, servers, set };
-}
 
 test('a batch: one confirmation lists every host and its command; unreachable hosts are skipped with the reason', async (t) => {
   const f = await fleet(t, {
@@ -514,7 +406,7 @@ test('a batch: one confirmation lists every host and its command; unreachable ho
     { key: 'environment:env-cold', name: 'cold-box', reason: 'no project folder to start a terminal in' },
     { key: 'environment:env-slow', name: 'slow-box', reason: 'did not answer at the last Refresh' },
   ]);
-  assert.equal(preview.title, 'Install ccusage 20.0.49 on 3 hosts?');
+  assert.equal(preview.title, 'Install ccusage 20.1.3 on 3 hosts?');
   for (const item of preview.items) assert.equal(item.command, installText({ ccusage: '' }));
   assert.deepEqual(npmCalls(f.calls()), [], 'nothing ran before the confirmation');
   assert.equal(terminals(f.calls(), 'create').length, 3, 'only the load opened terminals (farm, lab, slow-box; this machine runs directly)');
@@ -558,7 +450,7 @@ test('Install in a batch only touches hosts where ccusage is missing and npm and
   ]);
   for (const name of ['farm', 'slow-box']) {
     const host = status.hosts.find((h) => h.name === name);
-    assert.ok(host.note.startsWith(`ccusage 20.0.49 installed on ${name}`), 'the install result is kept as the note');
+    assert.ok(host.note.startsWith(`ccusage 20.1.3 installed on ${name}`), 'the install result is kept as the note');
     assert.ok(host.parts > 0, 'and each host was loaded once');
   }
 });
@@ -650,18 +542,24 @@ test('Config is checked before it is stored, and a skipped agent is left out of 
   assert.deepEqual(stored.get('hosts'), { 'local:local': { ccusage: '', folder: '', skip: ['antigravity'] } }, 'fields 1.0.1 no longer has are not stored');
   const got = await handlers['config.get']({ host: 'local:local' });
   assert.deepEqual(got.config.skip, ['antigravity']);
-  assert.equal(got.version, '20.0.49');
+  assert.equal(got.version, '20.1.3');
   handlers.refresh({ host: 'local:local' });
   const status = await done();
   assert.deepEqual(take(status, 'local:local').skipped, [{ agent: 'antigravity', reason: 'left out in Config' }]);
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [true]);
 });
 
+const DEFAULTS = {
+  offline: false, keepLatest: true, metric: 'cost', by: 'machine', hosts: null,
+  legend: { machine: null, harness: null, model: null },
+  ranges: { daily: '30d', weekly: '120d', monthly: 'all', sessions: 'all' },
+};
+
 test('Offline adds --offline to the next load on every host; off (the default) leaves it out', async (t) => {
   const { handlers, calls, done, stored } = await worker(t);
-  assert.deepEqual(await handlers['settings.get'](), { offline: false, metric: 'cost', by: 'machine' }, 'the defaults');
-  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: true, settings: { offline: true, metric: 'cost', by: 'machine' } });
-  assert.deepEqual(stored.get('settings'), { offline: true, metric: 'cost', by: 'machine' });
+  assert.deepEqual(await handlers['settings.get'](), { ...DEFAULTS, latest: null, consent: { decided: [], allowed: [] } }, 'the defaults');
+  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: true, settings: { ...DEFAULTS, offline: true } });
+  assert.deepEqual(stored.get('settings'), { ...DEFAULTS, offline: true });
   handlers.refresh({ host: 'all' });
   assert.equal((await done()).offline, true);
   const on = calls().filter((c) => c.tool === 'ccusage');
@@ -682,34 +580,23 @@ test('settings take only known values, Offline cannot change while a job runs, a
     await assert.rejects(() => handlers['settings.set'](bad), /must be/, JSON.stringify(bad));
   }
   assert.equal(stored.has('settings'), false);
-  assert.deepEqual(await handlers['settings.set']({ metric: 'tokens', by: 'model' }), { ok: true, settings: { offline: false, metric: 'tokens', by: 'model' } });
+  assert.deepEqual(await handlers['settings.set']({ metric: 'tokens', by: 'model' }), { ok: true, settings: { ...DEFAULTS, metric: 'tokens', by: 'model' } });
   handlers.refresh({ host: 'local:local' });
-  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: false, refused: 'busy', settings: { offline: false, metric: 'tokens', by: 'model' } });
+  assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: false, refused: 'busy', settings: { ...DEFAULTS, metric: 'tokens', by: 'model' } });
   assert.equal((await handlers['settings.set']({ by: 'harness' })).ok, true, 'the chart switches still work during a load');
   await done();
   assert.equal(stored.get('settings').offline, false);
   stored.set('settings', { offline: 'yes', metric: 'bytes', by: 'harness' });
-  assert.deepEqual(await handlers['settings.get'](), { offline: false, metric: 'cost', by: 'harness' }, 'anything unexpected is the default');
+  assert.deepEqual((await handlers['settings.get']()).by, 'harness', 'anything unexpected is the default');
+  assert.deepEqual({ ...await handlers['settings.get'](), latest: 0, consent: 0 }, { ...DEFAULTS, by: 'harness', latest: 0, consent: 0 });
 
   const { createService } = await import('../lib/service.js');
   const broken = createService({ storage: { get: async () => { throw new Error('storage down'); }, set: async () => {} } });
   t.after(() => broken.close());
-  assert.deepEqual(await broken.settingsGet(), { offline: false, metric: 'cost', by: 'machine' });
+  assert.deepEqual({ ...await broken.settingsGet(), latest: 0, consent: 0 }, { ...DEFAULTS, latest: 0, consent: 0 });
   await assert.rejects(() => broken.settingsSet({ colour: 'red' }), /unknown setting/);
 });
 
-function findChrome() {
-  if (process.env.CHROME) return process.env.CHROME;
-  const base = join(homedir(), '.cache', 'ms-playwright');
-  for (const dir of existsSync(base) ? readdirSync(base) : []) {
-    if (!dir.startsWith('chromium_headless_shell-')) continue;
-    for (const sub of readdirSync(join(base, dir))) {
-      const bin = join(base, dir, sub, 'chrome-headless-shell');
-      if (existsSync(bin)) return bin;
-    }
-  }
-  return null;
-}
 
 test('HTML inside ccusage output is shown as text, never run', async (t) => {
   const chrome = findChrome();
@@ -802,8 +689,8 @@ test('bars show a per-host tooltip, Sessions opens on all hosts and all time, an
   }
   const config = await handlers['config.get']({ host: 'environment:env-farm' });
   const preview = {
-    ok: true, token: 't1', kind: 'update', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', skipped: [],
-    items: [{ key: 'environment:env-farm', name: 'farm', command: 'npm install -g \'ccusage@20.0.49\' <img src=x onerror="window.pwned=1">' }],
+    ok: true, token: 't1', kind: 'update', title: 'Install ccusage 20.1.3 on farm?', detail: 'demo', skipped: [],
+    items: [{ key: 'environment:env-farm', name: 'farm', command: 'npm install -g \'ccusage@20.1.3\' <img src=x onerror="window.pwned=1">' }],
   };
   const answers = JSON.stringify({ status, texts, config, preview }).replace(/</g, '\\u003c');
   const bridge = `<script>
@@ -880,8 +767,8 @@ addEventListener('load', () => {
   assert.deepEqual(data('legend').match(/farm|this machine/g).sort(), ['farm', 'this machine']);
   assert.equal(data('segments'), '2');
   assert.equal(data('sessions'), 'all/all');
-  assert.equal(data('dialog'), 'Install ccusage 20.0.49 on farm?');
-  assert.equal(data('code'), 'npm install -g \'ccusage@20.0.49\' &lt;img src=x onerror=&quot;window.pwned=1&quot;&gt;');
+  assert.equal(data('dialog'), 'Install ccusage 20.1.3 on farm?');
+  assert.equal(data('code'), 'npm install -g \'ccusage@20.1.3\' &lt;img src=x onerror=&quot;window.pwned=1&quot;&gt;');
   assert.equal(data('runs'), '0', 'nothing runs before Confirm');
   assert.equal(data('closed'), 'true');
   assert.equal(data('pwned'), 'false');
@@ -897,8 +784,8 @@ test('a host without ccusage gets an Install button on its row; an offline host 
   ];
   const status = { job: 1, kind: 'load', running: false, startedAt: 1, finishedAt: 2, known: hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind })), hosts };
   const preview = {
-    ok: true, token: 't1', kind: 'install', title: 'Install ccusage 20.0.49 on farm?', detail: 'demo', skipped: [],
-    items: [{ key: 'environment:env-farm', name: 'farm', command: "npm install -g 'ccusage@20.0.49'" }],
+    ok: true, token: 't1', kind: 'install', title: 'Install ccusage 20.1.3 on farm?', detail: 'demo', skipped: [],
+    items: [{ key: 'environment:env-farm', name: 'farm', command: "npm install -g 'ccusage@20.1.3'" }],
   };
   const installing = { job: 2, kind: 'install', running: true, startedAt: 3, finishedAt: null, known: status.known, timeoutMs: 600000, hosts: [{ ...hosts[0], state: 'running', startedAt: Date.now(), message: '', installable: false }] };
   const answers = JSON.stringify({ status, preview, installing });
@@ -946,8 +833,8 @@ addEventListener('load', () => {
   assert.equal(data('farm'), 'Install ccusage');
   assert.equal(data('cold'), 'none', 'a host that did not answer: no button');
   assert.equal(data('bare'), 'none', 'no npm: no button');
-  assert.equal(data('dialog'), 'Install ccusage 20.0.49 on farm?');
-  assert.equal(data('code'), "npm install -g 'ccusage@20.0.49'");
+  assert.equal(data('dialog'), 'Install ccusage 20.1.3 on farm?');
+  assert.equal(data('code'), "npm install -g 'ccusage@20.1.3'");
   assert.equal(data('asked'), '{&quot;kind&quot;:&quot;install&quot;,&quot;hosts&quot;:[&quot;environment:env-farm&quot;]}');
   assert.equal(data('early'), '0', 'nothing runs before Confirm');
   assert.equal(data('run'), '{&quot;token&quot;:&quot;t1&quot;}');
@@ -972,11 +859,11 @@ test('the page acts on several servers: All and per-server boxes, one batch conf
   const load = { job: 1, kind: 'load', running: false, startedAt: 1, finishedAt: 2, timeoutMs: 180000, known, warning: '', hosts };
   const items = hosts.slice(0, 3).map(({ key, name }) => ({ key, name, command: installText({ ccusage: '' }) }));
   const preview = {
-    ok: true, token: 't9', kind: 'update', title: 'Install ccusage 20.0.49 on 3 hosts?', detail: 'demo', items,
+    ok: true, token: 't9', kind: 'update', title: 'Install ccusage 20.1.3 on 3 hosts?', detail: 'demo', items,
     skipped: [{ key: hosts[3].key, name: 'cold-box', reason: hosts[3].blocked }],
   };
   const results = [
-    { ...hosts[0], state: 'ok', message: 'ccusage 20.0.49 installed on this machine: npm prefix /usr is writable, installed with npm install -g; ccusage --version says: ccusage 20.0.49' },
+    { ...hosts[0], state: 'ok', message: 'ccusage 20.1.3 installed on this machine: npm prefix /usr is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3' },
     { ...hosts[1], state: 'error', code: 'failed', message: 'npm install failed on farm (npm prefix /usr is not writable, so it tried ~/.local): code E404 · 404 Not Found' },
     { ...hosts[2], state: 'running', code: '', message: '', startedAt: Date.now() - 4000 },
     { ...hosts[3], state: 'skipped', code: 'skipped', message: hosts[3].blocked },
@@ -987,7 +874,7 @@ test('the page acts on several servers: All and per-server boxes, one batch conf
     'environment:env-farm': { host: 'environment:env-farm', config: { ccusage: 'ccusage', folder: '', skip: [] }, detected: { ccusage: 'ccusage', folders: ['/srv/demo/b'] } },
     'environment:env-lab': { host: 'environment:env-lab', config: { ccusage: '/opt/demo/ccusage', folder: '', skip: ['pi'] }, detected: { ccusage: 'ccusage', folders: [] } },
   };
-  for (const c of Object.values(configs)) Object.assign(c, { agents: ['claude', 'codex', 'pi'], version: '20.0.49' });
+  for (const c of Object.values(configs)) Object.assign(c, { agents: ['claude', 'codex', 'pi'], version: '20.1.3' });
   const answers = JSON.stringify({ load, running, preview, configs }).replace(/</g, '\\u003c');
   const bridge = `<script>
 const { load, running, preview, configs } = ${answers};
@@ -1091,7 +978,7 @@ addEventListener('load', () => {
   ]);
   assert.equal(data('note'), 'Saved for 3 servers. It is used from the next Refresh, Install or Update.');
   assert.equal(data('asked'), '{"kind":"update","hosts":"all"}', 'with every selectable server ticked the worker lists the rest as skipped');
-  assert.equal(data('dtitle'), 'Install ccusage 20.0.49 on 3 hosts?');
+  assert.equal(data('dtitle'), 'Install ccusage 20.1.3 on 3 hosts?');
   assert.equal(data('dhosts'), 'this machine|farm|lab');
   assert.equal(data('dcmds'), '3', 'the command of every host');
   assert.match(data('dskipped'), /Skipped, not touched \(1\)cold-box: no project folder to start a terminal in/);

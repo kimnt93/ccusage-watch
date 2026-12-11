@@ -24,7 +24,15 @@ const writable = (dir) => {
   }
 };
 
-if (argv[0] === 'prefix') {
+// `npm view ccusage version` is the plugin's one registry lookup, made on the machine the Orca app
+// runs on. FAKE_NPM_LATEST is the answer (default 20.1.3); FAKE_NPM_VIEW=fail | garbage | evil breaks it.
+const viewMode = process.env.FAKE_NPM_VIEW;
+if (argv[0] === 'view') {
+  if (viewMode === 'fail') fail('code ENOTFOUND', 'network down - demo');
+  else if (viewMode === 'garbage') process.stdout.write('not a version\n');
+  else if (viewMode === 'evil') process.stdout.write("20.1.4'; touch /tmp/pwned; echo '\n");
+  else process.stdout.write(`${process.env.FAKE_NPM_LATEST || '20.1.3'}\n`);
+} else if (argv[0] === 'prefix') {
   process.stdout.write(`${process.env.FAKE_NPM_PREFIX || '/nonexistent/npm-prefix'}\n`);
 } else if (process.env.FAKE_NPM === 'fail') {
   fail('code E404', '404 Not Found - demo');
@@ -42,7 +50,8 @@ if (argv[0] === 'prefix') {
     const bin = at >= 0 ? join(argv[at + 1], 'bin') : process.env.FAKE_NPM_BIN;
     if (bin) {
       mkdirSync(bin, { recursive: true });
-      fakeBin(bin, 'ccusage', 'fake-ccusage.js');
+      // A fresh install prints the version it was asked for.
+      fakeBin(bin, 'ccusage', 'fake-ccusage.js', { FAKE_CCUSAGE_VERSION: argv.at(-1).replace(/^ccusage@/, '') });
     }
     process.stdout.write('changed 1 package in 1s\n');
   }

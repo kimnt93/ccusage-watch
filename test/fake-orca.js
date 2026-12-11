@@ -40,6 +40,7 @@ function run(command) {
       env: {
         PATH: setting('FAKE_HOST_PATH'), HOME: setting('FAKE_HOME'), FAKE_LOG: log ?? '', FAKE_NPM: setting('FAKE_NPM'),
         FAKE_NPM_BIN: setting('FAKE_NPM_BIN'), FAKE_NPM_PREFIX: setting('FAKE_NPM_PREFIX'), FAKE_CCUSAGE: setting('FAKE_CCUSAGE'),
+        FAKE_CCUSAGE_VERSION: setting('FAKE_CCUSAGE_VERSION'), FAKE_PLACEHOLDER: setting('FAKE_PLACEHOLDER'),
       },
       encoding: 'utf8',
     });

@@ -14,16 +14,16 @@ import { installCommands, installText, loadScript, typed, updateScript } from '.
 const ATTACKS = ["'", '"', '$(touch /tmp/x)', '`id`', 'a;b', 'a|b', 'a&b', 'a\nb', '../etc', '-rf', '$HOME', '${PATH}', 'a\\b', 'a>b', '~/x'];
 
 test('the pinned version and the two install commands, quoted', () => {
-  assert.equal(CCUSAGE_VERSION, '20.0.49');
+  assert.equal(CCUSAGE_VERSION, '20.1.3');
   assert.deepEqual(installCommands(), {
-    global: "npm install -g 'ccusage@20.0.49'",
-    local: "npm install -g --prefix \"$HOME/.local\" 'ccusage@20.0.49'",
+    global: "npm install -g 'ccusage@20.1.3'",
+    local: "npm install -g --prefix \"$HOME/.local\" 'ccusage@20.1.3'",
   });
-  assert.throws(() => checkVersion('20.0.49; rm -rf ~'), /bad version/);
+  assert.throws(() => checkVersion('20.1.3; rm -rf ~'), /bad version/);
   assert.throws(() => installCommands("1.2.3'"), /bad version/);
   const script = updateScript({ ...EMPTY });
-  assert.match(script, /out=\$\(npm install -g 'ccusage@20\.0\.49' 2>&1 <\/dev\/null\)/);
-  assert.match(script, /out=\$\(npm install -g --prefix "\$HOME\/\.local" 'ccusage@20\.0\.49' 2>&1 <\/dev\/null\)/);
+  assert.match(script, /out=\$\(npm install -g 'ccusage@20\.1\.3' 2>&1 <\/dev\/null\)/);
+  assert.match(script, /out=\$\(npm install -g --prefix "\$HOME\/\.local" 'ccusage@20\.1\.3' 2>&1 <\/dev\/null\)/);
   assert.doesNotMatch(script, /sudo|chmod|chown|\bsu\b/, 'no sudo, no permission change');
 });
 
@@ -38,8 +38,8 @@ test('every host script puts ~/.local/bin on PATH itself, before anything runs',
 
 test('the confirmation text shows both commands, the rule and the version check', () => {
   const text = installText({ ccusage: '/opt/demo/ccusage' });
-  assert.match(text, /npm prefix -g.*writable by you:\nnpm install -g 'ccusage@20\.0\.49'\n/);
-  assert.match(text, /otherwise \(no sudo[^\n]*\n.*--prefix "\$HOME\/\.local" 'ccusage@20\.0\.49'\n/);
+  assert.match(text, /npm prefix -g.*writable by you:\nnpm install -g 'ccusage@20\.1\.3'\n/);
+  assert.match(text, /otherwise \(no sudo[^\n]*\n.*--prefix "\$HOME\/\.local" 'ccusage@20\.1\.3'\n/);
   assert.match(text, /'\/opt\/demo\/ccusage' --version$/);
 });
 
@@ -92,6 +92,6 @@ test('values reach ccusage as data, not as commands', (t) => {
   const config = validate({ ccusage: 'printenv', skip: ['pi'] });
   const script = loadScript(config).replace('"$cc" daily --json --sections daily,session --by-agent', '"$cc" PI_AGENT_DIR');
   const out = execFileSync('/bin/sh', ['-c', typed(script)], { env: { HOME: '/home/demo', PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
-  const payload = out.split('\n').slice(1, -3).join('');
+  const payload = out.split('\n').slice(2, -3).join('');
   assert.equal(execFileSync('/bin/sh', ['-c', `printf '%s' '${payload}' | base64 -d | gunzip`], { encoding: 'utf8' }).trim(), SKIP_PATH);
 });
