@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = new URL('../', import.meta.url);
 const read = (name) => readFileSync(new URL(`ui/${name}`, root), 'utf8');
 const IMPORT = /^import \{([^}]*)\} from '\.\/([a-z]+)\.js';\n/gm;
-const EXPORT = /^export (?=(?:async )?(?:function|const) ([A-Za-z]+))/gm;
+const EXPORT = /^export (?=(?:async )?(?:function|const) ([A-Za-z0-9_]+))/gm;
 
 // Each module becomes a function scope returning its exports, in dependency order.
 export function bundle(entry) {
@@ -18,7 +18,7 @@ export function bundle(entry) {
     const source = read(`${name}.js`);
     const body = source.replace(IMPORT, (_, names, from) => {
       add(from);
-      return `const {${names}} = $${from};\n`;
+      return `const {${names.replace(/ as /g, ': ')}} = $${from};\n`;
     });
     const exported = [...body.matchAll(EXPORT)].map((m) => m[1]);
     const stripped = body.replace(EXPORT, '');

@@ -4,12 +4,11 @@ const SVG = 'http://www.w3.org/2000/svg';
 function fill(node, attrs, children) {
   for (const [name, value] of Object.entries(attrs)) {
     if (value === null || value === undefined || value === false) continue;
-    if (name === 'onClick') node.addEventListener('click', value);
-    else if (name === 'onChange') node.addEventListener('change', value);
+    if (/^on[A-Z]/.test(name)) node.addEventListener(name.slice(2).toLowerCase(), value);
     else if (name === 'text') node.textContent = value;
     else node.setAttribute(name, value === true ? '' : value);
   }
-  node.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+  node.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false));
   return node;
 }
 

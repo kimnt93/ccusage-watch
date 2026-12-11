@@ -4,13 +4,16 @@
 // by); opening Config reads the plugin's own stored per-host settings.
 import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
 import {
-  folderName, groupDays, inRange, mergeReports, modelsByUse, OTHER, sessionsInRange, sortSessions,
+  DEFAULT_RANGES, folderName, groupDays, inRange, mergeReports, modelsByUse, OTHER, sessionsInRange, sortSessions,
   stackBy, sumRows, topModel, TOP,
 } from './group.js';
+import { hostFilter, legend as legendOf, rangePicker } from './filters.js';
+import { configArea, build as buildConfig, newDraft, resetAll, paint as paintPreview } from './config.js';
+import { consentDialog, updatesPanel } from './updates.js';
+import { createResolver, mergeReport, namesOf } from './models.js';
 
 const VIEWS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['sessions', 'Sessions']];
-const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'],
-  ['365d', 'Last 12 months'], ['all', 'All time']];
+const NAMES = [['merged', 'Merged'], ['raw', 'Raw']];
 const CHART_MAX = 31;
 const PAGE = 100;
 const SERIES = 6;
@@ -23,9 +26,15 @@ const ICON_SETTINGS = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 
 
 export function createApp({ ask, root = document.getElementById('app'), now = () => Date.now() }) {
   const state = {
-    host: 'all',
     view: 'daily',
-    range: 'all',
+    // The view filters, all kept in the plugin's storage: the hosts shown (null: all), the range of
+    // each view, the legend choice of each Group by (null: all) and Merged or Raw model names.
+    filter: null,
+    ranges: { ...DEFAULT_RANGES },
+    legend: { machine: null, harness: null, model: null },
+    names: 'merged',
+    keepLatest: true,
+    menu: { hosts: false, range: false, search: '', draft: null },
     sort: { key: 'last', desc: true },
     limit: PAGE,
     known: [],
@@ -43,9 +52,21 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     warning: '',
     failed: false,
     config: null,
+    draft: newDraft(),
     configOpen: false,
     configNote: '',
     confirm: null,
+    // ccusage versions: the latest npm answer (from the last Check), each host's own version and
+    // status, the consent for Keep ccusage latest and the dialog that asks for it.
+    latest: null,
+    versions: new Map(),
+    checkLive: new Map(),
+    checkNote: '',
+    updatesOpen: false,
+    consent: null,
+    consentAsk: null,
+    consentTicks: new Set(),
+    everyHours: 6,
     // The servers ticked for Config, Update and Install, and the latest Update or Install job with
     // one result line per host.
     picked: new Set(),
@@ -57,7 +78,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     s('path', { d: path }));
   // A host keeps its colour: its place among the hosts loaded so far.
   const hostIndex = (name) => [...state.reports.values()].findIndex((r) => r.name === name);
-  const tone = (name) => `s${Math.max(0, hostIndex(name)) % SERIES}`;
+  const tone = (name) => (hostIndex(name) < 0 ? '' : `s${hostIndex(name) % SERIES}`);
 
   async function takeReport(job, host) {
     let text = '';
@@ -79,6 +100,20 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.timeoutMs = status.timeoutMs ?? state.timeoutMs;
     if (status.known?.length) forget(status.known);
     const write = status.kind === 'install' || status.kind === 'update';
+    if (status.latest) state.latest = status.latest;
+    for (const host of status.hosts ?? []) {
+      if (host.version !== undefined) {
+        state.versions.set(host.key, {
+          name: host.name, version: host.version, status: host.status ?? '', outdated: host.outdated ?? '',
+          message: host.state === 'error' ? host.message : '', update: host.update ?? '',
+        });
+      }
+    }
+    if (status.kind === 'check') {
+      state.checkLive = new Map((status.hosts ?? []).map((host) => [host.key, host]));
+      state.checkNote = status.running ? '' : status.warning ?? '';
+      return;
+    }
     if (write) {
       state.batch = {
         kind: status.kind, running: status.running, startedAt: status.startedAt, timeoutMs: status.timeoutMs,
@@ -118,6 +153,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     state.known = known;
     const names = new Map(known.map((host) => [host.key, host.name]));
     for (const key of state.picked) if (!names.has(key)) state.picked.delete(key);
+    for (const key of state.versions.keys()) if (!names.has(key)) state.versions.delete(key);
+    if (state.filter) state.filter = state.filter.filter((key) => names.has(key));
     for (const map of [state.hosts, state.reports]) {
       for (const [key, value] of map) {
         if (!names.has(key)) map.delete(key);
@@ -155,14 +192,83 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running && !timer) timer = setTimeout(poll, 1_000);
   }
 
-  function refresh() {
-    if (state.running) return;
+  function startRefresh() {
     state.running = true;
     state.kind = 'load';
     state.failed = false;
     state.batch = null;
     render();
-    begin(() => ask('refresh', { host: state.host }));
+    begin(() => ask('refresh', { host: 'all' }));
+  }
+
+  // Refresh first asks whether Keep ccusage latest has hosts to ask about (one time per host).
+  let asking = false;
+  async function refresh() {
+    if (state.running || asking) return;
+    asking = true;
+    try {
+      const answer = await ask('consent.get', {});
+      if (answer?.ok && answer.needed) {
+        openConsentDialog(answer, true);
+        return;
+      }
+    } catch {
+      // The consent is not needed to read usage: without it no host is updated.
+    } finally {
+      asking = false;
+    }
+    startRefresh();
+  }
+
+  function openConsentDialog(answer, forRefresh) {
+    state.consentAsk = { ...answer, forRefresh };
+    state.consentTicks = new Set(answer.items.filter((item) => item.allowed).map((item) => item.key));
+    state.everyHours = answer.everyHours ?? state.everyHours;
+    render();
+  }
+
+  async function openConsent() {
+    try {
+      const answer = await ask('consent.get', { all: true });
+      if (answer?.ok && answer.needed) openConsentDialog(answer, false);
+      else state.checkNote = answer?.error ?? 'Press Check for updates first.';
+    } catch {
+      state.checkNote = 'the plugin worker did not answer';
+    }
+    render();
+  }
+
+  async function saveConsent() {
+    const { token, forRefresh } = state.consentAsk;
+    const allowed = [...state.consentTicks];
+    state.consentAsk = null;
+    try {
+      const answer = await ask('consent.save', { token, allowed });
+      if (answer?.ok) state.consent = answer.consent;
+      else state.checkNote = 'The choice was not saved; nothing will be updated.';
+    } catch {
+      state.checkNote = 'The choice could not be saved; nothing will be updated.';
+    }
+    render();
+    if (forRefresh) startRefresh();
+  }
+
+  function closeConsent(proceed) {
+    const { forRefresh } = state.consentAsk;
+    state.consentAsk = null;
+    render();
+    if (forRefresh && proceed) startRefresh();
+  }
+
+  function check() {
+    if (state.running) return;
+    state.running = true;
+    state.kind = 'check';
+    state.updatesOpen = true;
+    state.checkNote = '';
+    state.batch = null;
+    render();
+    begin(() => ask('check', {}));
   }
 
   async function cancel() {
@@ -177,17 +283,23 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     render();
   }
 
+  // What the plugin keeps for the page, in the page's own words.
   function takeSettings(settings) {
     if (!settings) return;
     state.offline = settings.offline === true;
+    if (typeof settings.keepLatest === 'boolean') state.keepLatest = settings.keepLatest;
     if (METRICS.some(([id]) => id === settings.metric)) state.metric = settings.metric;
     if (GROUPS.some(([id]) => id === settings.by)) state.by = settings.by;
+    if (NAMES.some(([id]) => id === settings.modelNames)) state.names = settings.modelNames;
+    if (settings.legend) state.legend = { ...state.legend, ...settings.legend };
+    if (settings.ranges) state.ranges = { ...state.ranges, ...settings.ranges };
+    if (settings.hosts === null || (Array.isArray(settings.hosts) && settings.hosts.every((key) => typeof key === 'string'))) state.filter = settings.hosts;
+    if (settings.latest) state.latest = settings.latest;
+    if (settings.consent) state.consent = settings.consent;
   }
 
-  // The chart switches apply at once; the stored value is only for next time.
-  async function setSetting(change) {
-    Object.assign(state, change);
-    render();
+  // Saves a view setting; the page already shows it. The stored value is only for next time.
+  async function save(change) {
     try {
       takeSettings((await ask('settings.set', change))?.settings);
     } catch {
@@ -196,12 +308,18 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     render();
   }
 
-  // The servers a change applies to: the ticked ones, else the host picked in the Host list.
-  const targets = () => {
-    const keys = [...state.picked];
-    return keys.length ? keys : state.host === 'all' ? [] : [state.host];
-  };
+  const SETTING_STATE = { offline: 'offline', keepLatest: 'keepLatest', metric: 'metric', by: 'by', modelNames: 'names' };
+  function setSetting(change) {
+    for (const [name, value] of Object.entries(change)) state[SETTING_STATE[name]] = value;
+    render();
+    return save(change);
+  }
+
+  // The servers ticked in the list: what Config, Update and Install act on. The Hosts filter above
+  // the charts is separate and never changes this.
+  const targets = () => state.known.map((host) => host.key).filter((key) => state.picked.has(key));
   const nameOf = (key) => state.known.find((host) => host.key === key)?.name ?? key;
+  const versionOf = (key) => state.versions.get(key)?.version || state.hosts.get(key)?.version || '';
   // Servers that a change may be applied to: listed, and reached at the last load.
   const selectable = () => [...state.hosts.values()].filter((host) => !host.blocked && state.known.some((k) => k.key === host.key));
   // With every selectable server ticked, the worker is asked for 'all', so it lists the others as
@@ -215,11 +333,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   async function loadConfig() {
     const keys = targets();
     state.config = null;
+    state.draft = newDraft();
     if (!keys.length) return;
     try {
       const infos = await Promise.all(keys.map((host) => ask('config.get', { host })));
       if (keys.join() !== targets().join()) return;
-      state.config = { infos, agents: infos[0].agents, version: infos[0].version };
+      state.config = { infos, model: infos[0].model, version: infos[0].version };
     } catch {
       state.configNote = 'The stored Config could not be read.';
     }
@@ -242,23 +361,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     render();
   }
 
-  // Each ticked server gets its own full Config, stored under its own key. A field that differs
-  // between the servers and was not touched keeps each server's own value.
-  async function saveConfig(form) {
-    const { infos, agents } = state.config;
-    const data = new FormData(form);
-    const typed = (name) => String(data.get(name) ?? '');
-    const items = infos.map((info) => ({
-      host: info.host,
-      config: {
-        ccusage: form.elements.ccusage.dataset.mixed && !typed('ccusage') ? info.config.ccusage : typed('ccusage'),
-        folder: form.elements.folder.dataset.mixed && !typed('folder') ? info.config.folder : typed('folder'),
-        skip: agents.filter((agent) => {
-          const box = form.elements[`agent:${agent}`];
-          return box.indeterminate ? info.config.skip.includes(agent) : !box.checked;
-        }),
-      },
-    }));
+  // Each ticked server gets its own full Config, stored under its own key.
+  async function saveConfig() {
+    const items = state.config.infos.map((info) => ({ host: info.host, config: buildConfig(state, info) }));
     const answer = await ask('config.save', { items });
     if (answer?.ok) {
       await loadConfig();
@@ -277,8 +382,10 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (answer?.ok) {
       state.confirm = answer;
       state.configNote = '';
+      state.checkNote = '';
     } else {
       state.configNote = answer?.error ?? 'Not available.';
+      state.checkNote = state.configNote;
     }
     render();
   }
@@ -293,10 +400,28 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     begin(() => ask('run', { token }));
   }
 
+  // The reports the page shows: the hosts of the filter, with model names merged unless Raw. The
+  // resolver reads every host's names, so a label is the same whichever hosts are filtered.
+  const mergedCache = new WeakMap();
   function chosen() {
-    const ids = state.host === 'all' ? [...state.reports.keys()] : [state.host];
-    return ids.filter((id) => state.reports.has(id))
-      .map((id) => ({ host: state.reports.get(id).name, report: state.reports.get(id).report }));
+    const keys = state.filter === null ? [...state.reports.keys()] : state.filter;
+    const picked = keys.filter((id) => state.reports.has(id));
+    let resolve = null;
+    if (state.names === 'merged') {
+      const names = namesOf([...state.reports.values()].map((r) => r.report));
+      const sig = [...names].sort().join('\n');
+      resolve = { sig, fn: createResolver(names) };
+    }
+    return picked.map((id) => {
+      const { name, report } = state.reports.get(id);
+      if (!resolve) return { host: name, report };
+      let hit = mergedCache.get(report);
+      if (!hit || hit.sig !== resolve.sig) {
+        hit = { sig: resolve.sig, report: mergeReport(report, resolve.fn) };
+        mergedCache.set(report, hit);
+      }
+      return { host: name, report: hit.report };
+    });
   }
 
   // ---- pieces ----
@@ -315,53 +440,43 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     const offline = h('label', { class: 'switch', title: 'Ticked: ccusage uses its cached prices and fetches nothing. Used from the next Refresh.' },
       h('input', { type: 'checkbox', checked: state.offline, disabled: state.running, onChange: (e) => setSetting({ offline: e.target.checked }) }),
       h('span', { text: 'Offline' }));
+    const keep = h('label', { class: 'switch', title: 'On: Refresh may install the version the last Check for updates returned, on the hosts you allowed, at most once per host every 6 hours. Off: Refresh never changes a host.' },
+      h('input', { type: 'checkbox', checked: state.keepLatest, disabled: state.running, onChange: (e) => setSetting({ keepLatest: e.target.checked }) }),
+      h('span', { text: 'Keep ccusage latest' }));
     return h('header', { class: 'top' },
       h('div', { class: 'title' }, h('h1', { text: 'ccusage-watch' }),
         h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
-      h('div', { class: 'row' }, offline, state.running ? h('button', {
+      h('div', { class: 'row' }, keep, offline, state.running ? h('button', {
         type: 'button', class: 'btn', onClick: cancel, disabled: state.cancelling,
         text: state.cancelling ? 'Cancelling…' : 'Cancel',
       }) : null, button));
   }
 
-  function select(label, value, options, onChange) {
-    return h('label', { class: 'field' }, h('span', { class: 'label', text: label }),
-      h('select', { onChange: (e) => onChange(e.target.value) },
-        ...options.map(([v, text]) => h('option', { value: v, text, selected: v === value }))));
-  }
-
   function controls() {
-    const hostOptions = [['all', 'All hosts'], ...state.known.map((host) => [host.key, host.name])];
-    if (state.host !== 'all' && !state.known.some((x) => x.key === state.host)) state.host = 'all';
     const tabs = h('div', { class: 'tabs', role: 'tablist' }, ...VIEWS.map(([id, text]) => h('button', {
       type: 'button', role: 'tab', 'aria-selected': state.view === id ? 'true' : 'false',
       text,
       onClick: () => {
-        // Sessions opens on every session of every host: the lifetime view.
-        if (id === 'sessions' && state.view !== 'sessions') {
-          state.host = 'all';
-          state.range = 'all';
-        }
         state.view = id;
         state.limit = PAGE;
+        state.menu = { hosts: false, range: false, search: '', draft: null };
         render();
       },
     })));
-    return h('div', { class: 'controls' },
-      select('Host', state.host, hostOptions, (v) => {
-        state.host = v;
-        if (!state.picked.size) {
-          state.config = null;
-          state.configOpen = false;
-        }
-        render();
-      }),
-      select('Range', state.range, RANGES, (v) => { state.range = v; state.limit = PAGE; render(); }),
-      tabs,
+    const toggles = h('div', { class: 'row' },
+      h('button', {
+        type: 'button', class: 'btn', onClick: () => { state.updatesOpen = !state.updatesOpen; render(); },
+        'aria-expanded': state.updatesOpen ? 'true' : 'false',
+      }, h('span', { text: 'Updates' })),
       h('button', {
         type: 'button', class: 'btn', onClick: openConfig, 'aria-expanded': state.configOpen ? 'true' : 'false',
       }, icon(ICON_SETTINGS, 'ico'), h('span', { text: 'Config' })));
+    return h('div', { class: 'controls' }, hostFilter(filterContext()), rangePicker(filterContext()), tabs, toggles);
   }
+
+  const filterContext = () => ({
+    state, root, render, save, nameOf, tone, today: localDate(now()), colour: colourOf,
+  });
 
   // A host still loading shows how long it has run and its limit, so a slow one is plain to see.
   function loadingText(host) {
@@ -422,6 +537,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
             onClick: () => askToRun('install', [host.key]),
           }) : null,
           host.blocked ? h('span', { class: 'badge', text: `skipped for changes: ${host.blocked}` }) : null,
+          host.outdated ? h('span', { class: 'badge warn', text: host.outdated, title: `ccusage ${host.version || 'version unknown'}${state.latest ? `, latest ${state.latest.version}` : ''}` }) : null,
+          host.update ? h('span', { class: 'muted small', text: host.update }) : null,
           host.note ? h('span', { class: 'badge', text: host.note }) : null,
           ...(host.skipped ?? []).map((skip) => h('span', {
             class: 'badge warn', text: `${skip.agent}: ${skip.reason}, not counted`,
@@ -463,65 +580,6 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       })));
   }
 
-  function field(label, input, hint) {
-    return h('label', { class: 'cfield' }, h('span', { class: 'label', text: label }), input,
-      hint ? h('span', { class: 'hint', text: hint }) : null);
-  }
-
-  // The value the servers share, or '' and a note when they differ.
-  const shared = (values) => (values.every((value) => value === values[0]) ? [values[0], false] : ['', true]);
-
-  function configArea() {
-    if (!state.configOpen) return null;
-    const keys = targets();
-    if (!keys.length) {
-      return h('section', { class: 'card config' }, h('h2', { text: 'Config' }),
-        h('p', { class: 'muted', text: 'Tick one or more servers below (or All servers), or pick one host above, to see and change its Config.' }));
-    }
-    const info = state.config;
-    if (!info) return h('section', { class: 'card config' }, h('p', { class: 'muted', text: state.configNote || 'Reading Config…' }));
-    const { infos } = info;
-    const many = infos.length > 1;
-    const title = many ? `Config for ${infos.length} servers: ${keys.map(nameOf).join(', ')}` : `Config for ${nameOf(keys[0])}`;
-    const [ccusage, ccusageMixed] = shared(infos.map((i) => i.config.ccusage));
-    const [folder, folderMixed] = shared(infos.map((i) => i.config.folder));
-    const folders = [...new Set(infos.flatMap((i) => i.detected.folders))].sort();
-    const differs = 'differs between these servers; leave empty to keep each one\'s own';
-    const agentBox = (agent) => {
-      const count = infos.filter((i) => i.config.skip.includes(agent)).length;
-      const box = tick({ name: `agent:${agent}`, checked: count === 0 });
-      box.indeterminate = count > 0 && count < infos.length;
-      return h('label', { class: 'check' }, box, h('span', { text: agent }));
-    };
-    const form = h('form', { class: 'cgrid' },
-      field('ccusage command or path', h('input', {
-        name: 'ccusage', value: ccusage, 'data-mixed': ccusageMixed ? '1' : null,
-        placeholder: ccusageMixed ? 'differs' : infos[0].detected.ccusage || 'ccusage', spellcheck: 'false',
-      }), ccusageMixed ? `Value ${differs}.` : 'Empty: the ccusage found on the host\'s PATH.'),
-      field('Project folder for the terminal', h('input', {
-        name: 'folder', value: folder, list: 'cw-folders', 'data-mixed': folderMixed ? '1' : null,
-        placeholder: folderMixed ? 'differs' : 'any workspace on this host', spellcheck: 'false',
-      }), folderMixed ? `Value ${differs}.`
-        : folders.length ? `${folders.length} workspace folders seen at the last Refresh.` : 'Refresh once to list this host\'s workspace folders.'),
-      h('datalist', { id: 'cw-folders' }, ...folders.map((f) => h('option', { value: f }))),
-      h('fieldset', { class: 'agents-pick' }, h('legend', { text: 'Agents to include' }),
-        ...info.agents.map(agentBox),
-        many ? h('span', { class: 'hint', text: 'A box with a dash is ticked on some servers only; it keeps each one\'s own unless you change it.' }) : null),
-      h('div', { class: 'row' },
-        h('button', { type: 'submit', class: 'btn primary', disabled: state.running, text: many ? `Save for ${infos.length} servers` : 'Save' }),
-        h('span', { class: 'muted small', text: 'Kept in this plugin\'s own storage on the Orca host, under each server\'s own key. Not secret; never sent anywhere.' })));
-    form.addEventListener('submit', (e) => { e.preventDefault(); saveConfig(form); });
-    return h('section', { class: 'card config' },
-      h('div', { class: 'row spread' }, h('h2', { text: title }),
-        h('div', { class: 'row' },
-          h('button', {
-            type: 'button', class: 'btn', disabled: state.running, onClick: () => askToRun('update', asked(keys)),
-            text: `Update ccusage to ${info.version}${many ? ` on ${infos.length} servers` : ''}`,
-          }))),
-      state.configNote ? h('p', { class: 'note', text: state.configNote }) : null,
-      form);
-  }
-
   // One confirmation for the whole batch: every host it will touch with its command, and the hosts
   // it will not touch with the reason.
   function dialog() {
@@ -548,17 +606,17 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       h('div', { class: 'value', text: value, title }), ...extra);
   }
 
-  function totals(days, sessions) {
-    const sum = sumRows(days);
+  // The figures of the cards: from the legend's choice when there is a chart (so a deselected
+  // series is out of the totals too), else from the days of the range.
+  function totals(sum, sessions, model, rangeNote) {
     const kinds = [['Input', sum.input], ['Output', sum.output], ['Cache write', sum.cacheWrite], ['Cache read', sum.cacheRead]];
-    const model = topModel(days);
     return h('section', { class: 'stats' },
       stat('Total tokens', compact(sum.total), `${full(sum.total)} tokens`,
         h('dl', { class: 'kinds' }, ...kinds.flatMap(([k, v]) => [
           h('dt', { text: k }), h('dd', { text: compact(v), title: full(v) })]))),
       stat('Cost (est.)', money(sum.cost), `$${sum.cost.toFixed(4)}, ccusage's estimate`,
         h('div', { class: 'hint', text: 'ccusage estimate, not a bill' })),
-      stat('Sessions', full(sessions.length), state.range === 'all' ? 'every session ccusage found' : 'sessions active in this range'),
+      stat('Sessions', full(sessions), rangeNote),
       stat('Top model', model ?? '—', 'most tokens in this range'));
   }
 
@@ -583,20 +641,22 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       h('span', { class: 'muted', text: 'Includes ' }),
       ...(agents.length ? agents : ['no agents']).map((a) => h('span', { class: 'badge', text: a })),
       ...data.skipped.map((skip) => h('span', {
-        class: 'badge warn', text: `${skip.agent} skipped (${skip.reason}${state.host === 'all' ? `, ${skip.host}` : ''})`,
+        class: 'badge warn', text: `${skip.agent} skipped (${skip.reason}${state.reports.size > 1 ? `, ${skip.host}` : ''})`,
       })));
   }
 
-  function perHost(today) {
-    if (state.host !== 'all' || state.reports.size < 2) return null;
-    const rows = [...state.reports.values()].map(({ name, report, at }) => {
-      const days = inRange(report.days, state.range, today);
+  function perHost(entries, today) {
+    if (entries.length < 2) return null;
+    const range = state.ranges[state.view];
+    const rows = entries.map(({ host, report }) => {
+      const days = inRange(report.days, range, today);
       const sum = sumRows(days);
+      const at = [...state.reports.values()].find((r) => r.name === host)?.at;
       return h('tr', {},
-        h('td', {}, h('span', { class: `swatch ${tone(name)}` }), h('span', { text: name })),
+        h('td', {}, h('span', { class: `swatch ${tone(host)}` }), h('span', { text: host })),
         h('td', { class: 'num', text: compact(sum.total), title: full(sum.total) }),
         h('td', { class: 'num', text: money(sum.cost) }),
-        h('td', { class: 'num', text: full(sessionsInRange(report.sessions, state.range, today).length) }),
+        h('td', { class: 'num', text: full(sessionsInRange(report.sessions, range, today).length) }),
         h('td', { class: 'muted nowrap', text: clock(at) }));
     });
     return h('section', { class: 'card' }, h('h2', { text: 'Per host' }),
@@ -613,13 +673,24 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     return at < 0 || at >= TOP ? 'sr' : `s${at % SERIES}`;
   }
 
-  function segmented(label, setting, options) {
-    const value = state[setting];
-    return h('div', { class: 'seg-field' }, h('span', { class: 'label', text: label }),
+  function segmented(label, setting, options, title) {
+    const value = state[setting === 'modelNames' ? 'names' : setting];
+    return h('div', { class: 'seg-field', title: title ?? null }, h('span', { class: 'label', text: label }),
       h('div', { class: 'tabs seg', role: 'group', 'aria-label': label }, ...options.map(([id, text]) => h('button', {
         type: 'button', text, 'aria-pressed': id === value ? 'true' : 'false',
-        onClick: () => { if (id !== value) setSetting({ [setting]: id }); },
+        onClick: () => { if (id !== value) setSetting({ [setting === 'names' ? 'modelNames' : setting]: id }); },
       }))));
+  }
+
+  // The names a merged model label was made from, each with its own tokens and cost (ccusage's own
+  // figures per original name, never repriced).
+  function variantRows(group) {
+    const names = Object.entries(group.variants ?? {}).sort((a, b) => b[1][0] - a[1][0]);
+    if (state.names !== 'merged' || !names.length) return [];
+    return names.map(([name, [tokens, cost]]) => h('tr', { class: 'variant', 'data-variant': name },
+      h('td', { class: 'tt-name', colspan: KIND_COLUMNS.length + 1, title: name }, h('span', { class: 'folded-name', text: `↳ ${name}` })),
+      h('td', { class: 'num', text: compact(tokens), title: full(tokens) }),
+      h('td', { class: 'num', text: money(cost), title: `$${cost.toFixed(4)}` })));
   }
 
   // Everything for one period: both totals, then each group's kinds, tokens and cost.
@@ -637,12 +708,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
           ...KIND_COLUMNS.map(([, text]) => h('th', { class: 'num', text })),
           h('th', { class: key === 'total' ? 'num on' : 'num', text: 'Tokens' }),
           h('th', { class: key === 'cost' ? 'num on' : 'num', text: 'Cost' }))),
-        h('tbody', {}, ...row.all.map((group) => h('tr', { class: group.series === OTHER ? 'folded' : null },
+        h('tbody', {}, ...row.all.flatMap((group) => [h('tr', { class: group.series === OTHER ? 'folded' : null },
           h('td', { class: 'tt-name', title: group.name },
             h('span', { class: `swatch ${colourOf(group.series, series)}` }), h('span', { text: group.name })),
           ...KIND_COLUMNS.map(([kind]) => cell(group[kind])),
           cell(group.total),
-          h('td', { class: 'num', text: money(group.cost), title: `$${group.cost.toFixed(4)}` }))))),
+          h('td', { class: 'num', text: money(group.cost), title: `$${group.cost.toFixed(4)}` })),
+        ...variantRows(group)]))),
       row.all.some((g) => g.series === OTHER)
         ? h('p', { class: 'tt-note', text: 'Rows in grey are folded into Other in the chart.' }) : null,
       loose > 0
@@ -688,13 +760,6 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       h('div', { class: 'axis' }, h('span', { text: rows[0]?.label ?? '' }), h('span', { text: rows.at(-1)?.label ?? '' })));
   }
 
-  function legend(stack) {
-    if (stack.series.length < 2) return null;
-    return h('div', { class: 'legend' }, ...stack.series.map((name) => h('span', { class: 'item', title: name },
-      h('span', { class: `swatch ${colourOf(name, stack.series)}` }),
-      h('span', { text: name === OTHER ? `Other (${stack.folded.length})` : name }))));
-  }
-
   function chartNotes(stack) {
     const what = state.by === 'model' ? 'models' : 'harnesses';
     return [
@@ -705,12 +770,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     ];
   }
 
-  function periods(days, entries, unpriced, today) {
+  function periods(days, stack, unpriced) {
     const groups = groupDays(days, state.view);
     if (!groups.length) return h('p', { class: 'empty', text: 'No usage in this range.' });
-    const stack = stackBy(entries.map(({ host, report }) => ({ host, report })), {
-      view: state.view, range: state.range, today, by: state.by, metric: state.metric,
-    });
     const rows = groups.slice(0, state.limit).map((g) => {
       const names = modelsByUse(g.models);
       return h('tr', {},
@@ -726,7 +788,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('div', { class: 'chart-bar' },
           segmented('Show', 'metric', METRICS),
           segmented('Group by', 'by', GROUPS),
-          legend(stack)),
+          segmented('Model names', 'names', NAMES, 'Merged folds router prefixes (cx/, openrouter/) and effort suffixes (-high, -medium, -low) into one label for display. Raw shows ccusage\'s names. Cost and tokens are the same either way.')),
+        legendOf(filterContext(), stack),
         chart(stack, `${metricLabel} by ${state.by}`),
         ...chartNotes(stack)),
       h('section', { class: 'card' }, h('table', {},
@@ -743,7 +806,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   function sessionsView(sessions, unpriced) {
     if (!sessions.length) return h('p', { class: 'empty', text: 'No sessions in this range.' });
     const sorted = sortSessions(sessions, state.sort.key, state.sort.desc);
-    const all = state.host === 'all' && state.reports.size > 1;
+    const all = state.reports.size > 1 && (state.filter === null || state.filter.length > 1);
     const cols = [['project', 'Project folder', ''], ...(all ? [['host', 'Host', '']] : []),
       ['models', 'Models', ''], ['total', 'Tokens', 'num'], ['cost', 'Cost', 'num'], ['last', 'Last active', '']];
     const head = cols.map(([key, text, cls]) => {
@@ -780,6 +843,11 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('p', { text: 'Running ccusage…' }),
         h('p', { class: 'muted', text: 'A long history can take a few minutes. Each host appears as soon as it answers.' }));
     }
+    if (state.reports.size && state.filter !== null) {
+      return h('section', { class: 'card empty-state' },
+        h('p', { text: state.filter.length ? 'No usage loaded for the chosen hosts.' : 'No host is selected in the Hosts filter.' }),
+        h('p', { class: 'muted', text: 'Open Hosts above and tick one or more, or choose All.' }));
+    }
     if (state.lastLoaded) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'No usage loaded for this choice.' }),
@@ -790,6 +858,42 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       h('p', { class: 'muted', text: 'Nothing runs until you do. Results stay in this panel only and are gone when it closes.' }));
   }
 
+  // Sessions kept by the legend: a machine series is a host, a harness series an agent, a model
+  // series a (merged) model label, where Other holds the folded ones.
+  function sessionKept(stack) {
+    const on = stack.selected;
+    if (!on) return () => true;
+    if (state.by === 'machine') return (row) => on.has(row.host);
+    if (state.by === 'harness') return (row) => row.agents.some((agent) => on.has(agent));
+    return (row) => row.models.some((name) => on.has(stack.seriesOf(name)));
+  }
+
+  function topOf(entries, days, stack, today) {
+    const on = stack?.selected;
+    if (!on) return topModel(days);
+    if (state.by === 'machine') {
+      return topModel(inRange(mergeReports(entries.filter((e) => on.has(e.host))).days, state.ranges[state.view], today));
+    }
+    if (state.by === 'model') {
+      const by = new Map();
+      for (const row of stack.rows) for (const g of row.all) if (g.name !== stack.rest) by.set(g.name, (by.get(g.name) ?? 0) + g.total);
+      return [...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+    }
+    return topModel(days);
+  }
+
+  // A result from a host with an old ccusage may hold placeholder model names: say so next to it.
+  function outdatedNotes(entries) {
+    const shown = new Set(entries.map((e) => e.host));
+    const old = [...state.hosts.values()].filter((host) => host.outdated && shown.has(host.name));
+    const placeholder = entries.some((e) => e.report.placeholder);
+    return h('div', { class: 'stack small-gap' },
+      ...old.map((host) => h('p', { class: 'note warn-note', 'data-outdated': host.name },
+        h('b', { text: `${host.name}: ` }), h('span', { text: host.outdated }),
+        h('span', { class: 'muted', text: ` (ccusage ${host.version || 'version unknown'}${state.latest ? `, latest ${state.latest.version}` : ''}). Press Check for updates, then Update.` }))),
+      placeholder ? h('p', { class: 'note muted', text: 'Models shown as "unknown" are ccusage placeholder names (model_placeholder_…) put in one bucket; their tokens and cost are kept.' }) : null);
+  }
+
   function render() {
     const today = localDate(now());
     const entries = chosen();
@@ -797,17 +901,50 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (!entries.length) {
       body.push(empty());
     } else {
+      const range = state.ranges[state.view];
       const data = mergeReports(entries);
-      const days = inRange(data.days, state.range, today);
-      const sessions = sessionsInRange(data.sessions, state.range, today);
+      const days = inRange(data.days, range, today);
       const unpriced = new Set(data.unpriced);
-      body.push(totals(days, sessions), agentsLine(days, data), priceNote(data), perHost(today));
-      body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, entries, unpriced, today));
+      let sessions = sessionsInRange(data.sessions, range, today);
+      let stack = null;
+      let sum = sumRows(days);
+      if (state.view !== 'sessions') {
+        stack = stackBy(entries, { view: state.view, range, today, by: state.by, metric: state.metric, select: state.legend[state.by] });
+        sum = stack.total;
+        sessions = sessions.filter(sessionKept(stack));
+      }
+      const note = stack?.selected ? 'sessions of the series shown'
+        : range === 'all' ? 'every session ccusage found' : 'sessions active in this range';
+      body.push(totals(sum, sessions.length, topOf(entries, days, stack, today), note), agentsLine(days, data),
+        outdatedNotes(entries), priceNote(data), perHost(entries, today));
+      body.push(state.view === 'sessions' ? sessionsView(sessions, unpriced) : periods(days, stack, unpriced));
     }
-    root.replaceChildren(header(), controls(), configArea() ?? '', hostList() ?? '', batchArea() ?? '', ...body.filter(Boolean),
+    const config = configArea({
+      state, ask, render, nameOf, targets, asked, askToRun, saveConfig, versionOf,
+      resetAll: () => resetAll(configContext()), paintPreview: () => state.draft.previewNode && paintPreview(configContext(), state.draft.previewNode),
+    });
+    root.replaceChildren(header(), controls(), updatesPanel(updatesContext()) ?? '', config ?? '', hostList() ?? '', batchArea() ?? '', ...body.filter(Boolean),
       h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }),
-      dialog() ?? '');
+      dialog() ?? '', consentDialog({ state, saveConsent, closeConsent }) ?? '');
   }
+
+  const configContext = () => ({
+    state, ask, render, nameOf,
+    paintPreview: () => state.draft.previewNode && paintPreview(configContext(), state.draft.previewNode),
+  });
+  const updatesContext = () => ({ state, now, nameOf, check, askToRun, setPicked, openConsent, setSetting });
+
+  // A click anywhere else, or Escape, closes the open Hosts or Range menu.
+  const closeMenus = () => {
+    if (!state.menu.hosts && !state.menu.range) return;
+    state.menu = { hosts: false, range: false, search: '', draft: null };
+    render();
+  };
+  root.ownerDocument.addEventListener('click', (e) => {
+    const path = e.composedPath();
+    if (!path.some((node) => node.classList?.contains('hostfilter') || node.classList?.contains('rangepick'))) closeMenus();
+  });
+  root.ownerDocument.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 
   render();
   ask('settings.get', {}).then((settings) => {

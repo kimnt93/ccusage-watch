@@ -1,9 +1,11 @@
-// Invented data for the README images and the page tests. Every host, folder, number and session
-// here is made up; nothing on this computer is read.
-import { AGENT_ENV, CCUSAGE_VERSION, validate } from '../lib/config.js';
-import { installText } from '../lib/scripts.js';
+// Invented data for the README images and the page tests. Every host, folder, model, number and
+// session here is made up; nothing on this computer is read.
+import { validate } from '../lib/config.js';
+import { commandPreview, installText } from '../lib/scripts.js';
+import { FIXED, HARNESSES, NOT_APPLICABLE, OPTIONS, SCHEMA_VERSION, BASE_VERSION } from '../lib/options.js';
 
 const DAY = 86_400_000;
+export const LATEST = '20.1.3';
 
 // A small seeded generator, so every run draws the same pictures.
 function random(seed) {
@@ -20,21 +22,29 @@ const dateOf = (ms) => {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 };
 
-// agent, model, share of tokens, price per million tokens
+// agent, model, share of tokens, price per million tokens. The same model can come under a router
+// prefix or an effort suffix, with a price of its own: that is what the Merged names fold.
 const MIX = {
-  'studio-mac': [
-    ['claude', 'claude-sonnet-4-5', 0.55, 0.9],
-    ['claude', 'claude-haiku-4-5', 0.15, 0.25],
-    ['codex', 'gpt-5-codex', 0.2, 0.6],
-    ['pi', '[pi] claude-opus-4-1', 0.1, 3.1],
-    ['codex', 'gpt-5-mini', 0.06, 0.2],
-    ['gemini', 'gemini-2.5-pro', 0.05, 1.2],
+  'pc-1': [
+    ['claude', 'claude-sonnet-4-5', 0.4, 0.9],
+    ['claude', 'claude-haiku-4-5', 0.1, 0.25],
+    ['codex', 'gpt-5-codex', 0.12, 0.6],
+    ['codex', 'cx/gpt-5-codex', 0.1, 0.66],
+    ['opencode', 'openrouter/gpt-5-codex', 0.04, 0.7],
+    ['gemini', 'gemini-2.5-flash-high', 0.07, 0.5],
+    ['gemini', 'gemini-2.5-flash-low', 0.05, 0.3],
+    ['gemini', 'gemini-2.5-flash-lite', 0.04, 0.1],
+    ['pi', '[pi] qwen3-coder', 0.08, 0.15],
   ],
-  'build-box': [
-    ['opencode', 'qwen3-coder', 0.5, 0.15],
-    ['opencode', 'kite-preview', 0.2, 0],
-    ['claude', 'claude-sonnet-4-5', 0.3, 0.9],
-    ['opencode', 'glm-4.6', 0.1, 0.3],
+  'pc-2': [
+    ['claude', 'claude-sonnet-4-5', 0.5, 0.9],
+    ['opencode', 'qwen3-coder', 0.2, 0.15],
+    ['opencode', 'unknown', 0.18, 0],
+    ['opencode', 'glm-4.6', 0.12, 0.3],
+  ],
+  'pc-3': [
+    ['claude', 'claude-sonnet-4-5', 0.7, 0.9],
+    ['claude', 'claude-haiku-4-5', 0.3, 0.25],
   ],
 };
 
@@ -45,7 +55,7 @@ const addSplit = (into, name, values) => {
 
 const FOLDERS = ['paper-kite', 'tide-table', 'moss-garden', 'lantern-api', 'quiet-forms', 'orbit-notes'];
 
-function report(name, { days, scale, seed, today }) {
+function report(name, { days, scale, seed, today, placeholder = false }) {
   const rnd = random(seed);
   const mix = MIX[name];
   const rows = [];
@@ -83,14 +93,13 @@ function report(name, { days, scale, seed, today }) {
   for (let i = 0; i < 64; i += 1) {
     const [agent, model] = mix[Math.floor(rnd() * mix.length)];
     const total = Math.round(scale * rnd() * 0.6);
-    const share = { input: 0.01, output: 0.02, cacheWrite: 0.05 };
     sessions.push({
       id: `demo-${seed}-${i}`,
       project: `/home/demo/work/${FOLDERS[Math.floor(rnd() * FOLDERS.length)]}`,
       agents: [agent],
-      input: Math.round(total * share.input),
-      output: Math.round(total * share.output),
-      cacheWrite: Math.round(total * share.cacheWrite),
+      input: Math.round(total * 0.01),
+      output: Math.round(total * 0.02),
+      cacheWrite: Math.round(total * 0.05),
       cacheRead: Math.round(total * 0.92),
       total,
       cost: (total / 1e6) * (mix.find((m) => m[1] === model)[3]),
@@ -100,33 +109,48 @@ function report(name, { days, scale, seed, today }) {
   }
   sessions.sort((a, b) => b.last.localeCompare(a.last));
   const unpriced = mix.filter((m) => m[3] === 0).map((m) => m[1]);
-  return { days: rows, sessions, sessionCount: sessions.length, totals: null, unpriced, skipped: [] };
+  return { days: rows, sessions, sessionCount: sessions.length, totals: null, unpriced, skipped: [], placeholder };
 }
 
-// What the worker's status and take answers would be after a refresh of every host.
-export function demoState(now = Date.UTC(2026, 10, 28, 10, 30)) {
+const OUTDATED = 'outdated ccusage: models may show as placeholder';
+
+// The hosts as the worker lists them after a Refresh and a Check, five with every status.
+export function demoState(now = Date.UTC(2026, 11, 11, 10, 30)) {
   const today = now - (now % DAY);
-  const local = report('studio-mac', { days: 150, scale: 9e7, seed: 7, today });
-  local.skipped = [{ agent: 'Antigravity', reason: 'database locked' }];
-  const remote = report('build-box', { days: 60, scale: 3e7, seed: 11, today });
-  const hosts = [
-    { key: 'local:local', id: 'local', name: 'studio-mac', kind: 'local', state: 'ok', message: '', skipped: local.skipped, refreshedAt: now - 4_000 },
-    { key: 'environment:demo-build-box', id: 'demo-build-box', name: 'build-box', kind: 'environment', state: 'ok', message: '', skipped: [], refreshedAt: now - 2_000 },
-    { key: 'environment:demo-lab', id: 'demo-lab', name: 'lab-server', kind: 'environment', state: 'error', code: 'timeout', blocked: 'did not answer at the last Refresh', message: 'lab-server did not answer in time (180 s)', skipped: [], refreshedAt: now - 9_000 },
-  ];
-  // Shown only in the Install images: a paired server with npm and node but no ccusage.
-  const missing = { key: 'environment:demo-spare-box', id: 'demo-spare-box', name: 'spare-box', kind: 'environment', state: 'error', code: 'missing', message: 'ccusage not installed on spare-box', installable: true, skipped: [], refreshedAt: now - 3_000 };
-  // Shown only in the several-servers images: a paired server with no project to start a terminal in.
-  const cold = { key: 'environment:demo-cold-box', id: 'demo-cold-box', name: 'cold-box', kind: 'environment', state: 'error', code: 'no_project', blocked: 'no project folder to start a terminal in', message: 'no project on cold-box to start a terminal in', skipped: [], refreshedAt: now - 5_000 };
-  const config = (stored, detected) => ({
-    config: validate(stored), detected, agents: Object.keys(AGENT_ENV),
-    version: CCUSAGE_VERSION,
-  });
-  const configs = {
-    'local:local': { host: 'local:local', ...config({ skip: ['antigravity'] }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
-    'environment:demo-build-box': { host: 'environment:demo-build-box', ...config({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp', '/srv/demo/quiet-fern'] }) },
+  const reports = {
+    'local:local': report('pc-1', { days: 400, scale: 9e7, seed: 7, today }),
+    'environment:demo-pc-2': report('pc-2', { days: 120, scale: 4e7, seed: 11, today, placeholder: true }),
+    'environment:demo-pc-3': report('pc-3', { days: 90, scale: 2e7, seed: 5, today }),
+    'environment:demo-pc-6': report('pc-3', { days: 60, scale: 1e7, seed: 3, today }),
   };
-  // The confirmation text is made by the worker; this is its shape, for a host with an empty Config.
-  const command = installText({ ccusage: '' });
-  return { now, hosts, missing, cold, command, reports: { 'local:local': local, 'environment:demo-build-box': remote }, configs };
+  const host = (key, id, name, kind, extra) => ({
+    key, id, name, kind, also: [], state: 'ok', step: '', code: 'ok', fix: '', message: '', note: '', installable: false,
+    skipped: [], startedAt: null, refreshedAt: now - 4_000, blocked: '', update: '', ...extra,
+  });
+  const hosts = [
+    host('local:local', 'local', 'pc-1', 'local', { version: '20.1.3', status: 'current', outdated: '' }),
+    host('environment:demo-pc-2', 'demo-pc-2', 'pc-2', 'environment', { version: '20.0.49', status: 'outdated', outdated: OUTDATED }),
+    host('environment:demo-pc-3', 'demo-pc-3', 'pc-3', 'environment', { version: '20.0.30', status: 'outdated', outdated: OUTDATED }),
+    host('environment:demo-pc-4', 'demo-pc-4', 'pc-4', 'environment', {
+      state: 'error', code: 'missing', message: 'ccusage not installed on pc-4', installable: true, version: '', status: 'missing', outdated: '',
+    }),
+    host('environment:demo-pc-5', 'demo-pc-5', 'pc-5', 'environment', {
+      state: 'error', code: 'timeout', blocked: 'did not answer at the last Refresh', message: 'pc-5 did not answer in time (60 s)', version: '', status: 'unreachable', outdated: '',
+    }),
+    host('environment:demo-pc-6', 'demo-pc-6', 'pc-6', 'environment', { version: '20.0.49', status: 'outdated', outdated: OUTDATED }),
+  ];
+  const configOf = (stored, detected) => {
+    const config = validate(stored);
+    return { config, detected, model: { options: OPTIONS, harnesses: HARNESSES, fixed: FIXED, notApplicable: NOT_APPLICABLE, schemaVersion: SCHEMA_VERSION, baseVersion: BASE_VERSION },
+      preview: commandPreview(config, { offline: false }), version: LATEST };
+  };
+  const configs = {
+    'local:local': { host: 'local:local', ...configOf({
+      skip: ['antigravity'], options: { timezone: 'Europe/Berlin', order: 'desc' }, dirs: { pi: '~/.pi/agent,~/.omp/agent', codex: '/data/demo/codex' },
+    }, { ccusage: '/home/demo/.local/bin/ccusage', folders: ['/home/demo/work/paper-kite'] }) },
+    'environment:demo-pc-2': { host: 'environment:demo-pc-2', ...configOf({ folder: '/srv/demo/harbor-lamp' }, { ccusage: 'ccusage', folders: ['/srv/demo/harbor-lamp'] }) },
+    'environment:demo-pc-3': { host: 'environment:demo-pc-3', ...configOf({}, { ccusage: 'ccusage', folders: ['/srv/demo/quiet-fern'] }) },
+    'environment:demo-pc-4': { host: 'environment:demo-pc-4', ...configOf({}, { ccusage: 'ccusage', folders: [] }) },
+  };
+  return { now, latest: { version: LATEST, at: now - 120_000 }, hosts, reports, configs, command: installText({ ccusage: '' }, LATEST), outdatedNote: OUTDATED };
 }

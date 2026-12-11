@@ -13,7 +13,9 @@ import { page } from '../scripts/build.js';
 import { fakeBin } from './fake-bin.js';
 import { ccusageOutput } from './fixtures.js';
 import { normalize } from '../lib/report.js';
-import { installText } from '../lib/scripts.js';
+import { commandPreview, installText } from '../lib/scripts.js';
+import { validate } from '../lib/config.js';
+import { BASE_VERSION, FIXED, HARNESSES, NOT_APPLICABLE, OPTIONS, SCHEMA_VERSION } from '../lib/options.js';
 import {
   PRISTINE, ENVS, findChrome, fleet, hostOf, npmCalls, scratch, server, terminals, worker,
 } from './helpers.js';
@@ -638,7 +640,7 @@ window.orca = { plugin: { request: async (name, input) => {
   if (name === 'settings.set') { sent = input; return { ok: true, settings: { offline: input.offline, metric: 'cost', by: 'machine' } }; }
   return { job: 1, running: true, startedAt: 1, hosts: [{ key: 'local:local', id: 'local', name: 'this machine', state: 'running', parts: 0 }], known: [] };
 } } };
-const offline = () => document.querySelector('.switch input');
+const offline = () => [...document.querySelectorAll('.switch')].find((l) => l.textContent.includes('Offline')).querySelector('input');
 addEventListener('load', () => setTimeout(() => {
   document.body.dataset.before = calls.join(',');
   document.body.dataset.stored = String(offline().checked);
@@ -731,12 +733,9 @@ addEventListener('load', () => {
     mark('inside', box.left >= plot.left - 0.5 && box.right <= plot.right + 0.5);
     button('Cost').click();
     button('Machine').click();
-    const [hostSelect, rangeSelect] = document.querySelectorAll('.controls select');
-    rangeSelect.value = '30d'; rangeSelect.dispatchEvent(new Event('change'));
     tab('Sessions').click();
-    const [h2, r2] = document.querySelectorAll('.controls select');
-    mark('sessions', h2.value + '/' + r2.value);
-    h2.value = 'environment:env-farm'; h2.dispatchEvent(new Event('change'));
+    mark('sessions', document.querySelector('.hostfilter .chip').textContent + '/' + document.querySelector('.rangepick .btn span').textContent);
+    [...document.querySelectorAll('.servers .host')].find((li) => li.querySelector('.name').textContent === 'farm').querySelector('input').click();
   }, 400);
   setTimeout(() => button('Config').click(), 700);
   setTimeout(() => button('Update ccusage').click(), 1000);
@@ -758,7 +757,7 @@ addEventListener('load', () => {
   assert.match(data('tip'), /^Nov 2026Cost \$8\.50Tokens 3\.0kMachineInputOutputCache writeCache readTokensCost(farm|this machine)/);
   assert.doesNotMatch(data('tip'), /null|undefined|NaN/);
   assert.match(data('tip'), /Tokens include 14 that ccusage counts in the total but in no kind/);
-  assert.equal(data('pressed'), 'Cost/Machine', 'the defaults');
+  assert.equal(data('pressed'), 'Cost/Machine/Merged', 'the defaults');
   assert.match(data('harness'), /claude.*codex/s);
   assert.equal(data('label2'), 'Tokens by harness');
   assert.equal(data('saved'), '{&quot;metric&quot;:&quot;tokens&quot;} {&quot;by&quot;:&quot;harness&quot;}');
@@ -766,7 +765,7 @@ addEventListener('load', () => {
   assert.equal(data('inside'), 'true', 'the tooltip stays inside the chart');
   assert.deepEqual(data('legend').match(/farm|this machine/g).sort(), ['farm', 'this machine']);
   assert.equal(data('segments'), '2');
-  assert.equal(data('sessions'), 'all/all');
+  assert.equal(data('sessions'), 'All hosts (2)/All time', 'Sessions opens on every host and all time');
   assert.equal(data('dialog'), 'Install ccusage 20.1.3 on farm?');
   assert.equal(data('code'), 'npm install -g \'ccusage@20.1.3\' &lt;img src=x onerror=&quot;window.pwned=1&quot;&gt;');
   assert.equal(data('runs'), '0', 'nothing runs before Confirm');
@@ -869,12 +868,18 @@ test('the page acts on several servers: All and per-server boxes, one batch conf
     { ...hosts[3], state: 'skipped', code: 'skipped', message: hosts[3].blocked },
   ];
   const running = { job: 2, kind: 'update', running: true, startedAt: 3, finishedAt: null, timeoutMs: 600000, known, warning: '', hosts: results };
-  const configs = {
-    'local:local': { host: 'local:local', config: { ccusage: 'ccusage', folder: '', skip: ['pi'] }, detected: { ccusage: 'ccusage', folders: ['/srv/demo/a'] } },
-    'environment:env-farm': { host: 'environment:env-farm', config: { ccusage: 'ccusage', folder: '', skip: [] }, detected: { ccusage: 'ccusage', folders: ['/srv/demo/b'] } },
-    'environment:env-lab': { host: 'environment:env-lab', config: { ccusage: '/opt/demo/ccusage', folder: '', skip: ['pi'] }, detected: { ccusage: 'ccusage', folders: [] } },
+  const full = (host, config, detected) => {
+    const clean = validate(config);
+    return {
+      host, config: clean, detected, version: '20.1.3', preview: commandPreview(clean),
+      model: { options: OPTIONS, harnesses: HARNESSES, fixed: FIXED, notApplicable: NOT_APPLICABLE, schemaVersion: SCHEMA_VERSION, baseVersion: BASE_VERSION },
+    };
   };
-  for (const c of Object.values(configs)) Object.assign(c, { agents: ['claude', 'codex', 'pi'], version: '20.1.3' });
+  const configs = {
+    'local:local': full('local:local', { ccusage: 'ccusage', skip: ['pi'] }, { ccusage: 'ccusage', folders: ['/srv/demo/a'] }),
+    'environment:env-farm': full('environment:env-farm', { ccusage: 'ccusage' }, { ccusage: 'ccusage', folders: ['/srv/demo/b'] }),
+    'environment:env-lab': full('environment:env-lab', { ccusage: '/opt/demo/ccusage', skip: ['pi'] }, { ccusage: 'ccusage', folders: [] }),
+  };
   const answers = JSON.stringify({ load, running, preview, configs }).replace(/</g, '\\u003c');
   const bridge = `<script>
 const { load, running, preview, configs } = ${answers};
@@ -884,6 +889,7 @@ window.orca = { plugin: { request: async (name, input) => {
   calls.push([name, input]);
   if (name === 'config.get') return configs[input.host];
   if (name === 'config.save') return { ok: true, config: input.items[0].config, saved: input.items.map((i) => i.host) };
+  if (name === 'config.preview') return { ok: true, errors: {}, config: input.config, preview: configs[input.host].preview };
   if (name === 'preview') return preview;
   if (name === 'run') { now = running; return running; }
   if (name === 'settings.get') return { offline: false, metric: 'cost', by: 'machine' };
@@ -916,18 +922,20 @@ addEventListener('load', () => {
     button('Config').click();
   }, 700);
   setTimeout(() => {
-    mark('cfgtitle', document.querySelector('.config h2').textContent);
+    mark('cfgtitle', document.querySelector('.config h2').textContent + ': ' + [...document.querySelectorAll('.applies .chip')].map((c) => c.textContent).join(', '));
     mark('cfggets', calls.filter(([n]) => n === 'config.get').map(([, i]) => i.host).join(','));
-    const ccusage = document.querySelector('input[name=ccusage]');
-    mark('mixedplaceholder', ccusage.placeholder + '/' + ccusage.value + '/' + ccusage.dataset.mixed);
-    mark('agents', ['claude', 'codex', 'pi'].map((a) => { const b = document.querySelector('input[name="agent:' + a + '"]'); return b.checked + ':' + b.indeterminate; }).join(' '));
-    const folder = document.querySelector('input[name=folder]');
+    const ccusage = document.querySelector('input[aria-label="ccusage command or path"]');
+    mark('mixedplaceholder', ccusage.placeholder + '/' + ccusage.value);
+    const rows = ['Claude Code', 'Codex', 'pi'].map((a) => document.querySelector('input[aria-label="Read ' + a + '"]'));
+    mark('agents', rows.map((b) => b.checked + ':' + b.indeterminate).join(' '));
+    const folder = document.querySelector('input[aria-label="Project folder for the terminal"]');
     folder.value = '/srv/demo/shared';
-    document.querySelector('input[name="agent:claude"]').checked = false;
-    document.querySelector('.cgrid').dispatchEvent(new Event('submit', { cancelable: true }));
+    folder.dispatchEvent(new Event('change'));
+    document.querySelector('input[aria-label="Read Claude Code"]').click();
   }, 1000);
+  setTimeout(() => button('Save for 3 servers').click(), 1150);
   setTimeout(() => {
-    mark('saved', JSON.stringify(calls.find(([n]) => n === 'config.save')?.[1].items.map((i) => [i.host, i.config.ccusage, i.config.folder, i.config.skip.join('+')])));
+    mark('saved', JSON.stringify(calls.find(([n]) => n === 'config.save')?.[1].items.map((i) => [i.host, i.config.ccusage, i.config.folder, [...i.config.skip].sort().join('+')])));
     mark('note', document.querySelector('.config .note')?.textContent ?? 'none');
     button('Update ccusage').click();
   }, 1300);
@@ -947,7 +955,7 @@ addEventListener('load', () => {
     mark('runningline', document.querySelector('.batch .result[data-state=running] .msg').textContent);
     mark('skippedline', document.querySelector('.batch .result[data-state=skipped] .msg').textContent);
     mark('title', document.querySelector('.batch h2').textContent);
-    mark('disabled', [...boxes(), button('Refresh') ?? button('Refreshing'), button('Install ccusage on selected'), button('Update ccusage'), button('Save')].map((e) => e?.disabled).join(','));
+    mark('disabled', [...boxes(), button('Refresh') ?? button('Refreshing'), button('Install ccusage on selected'), button('Update ccusage'), button('Save for')].map((e) => e?.disabled).join(','));
     mark('cancel', button('Cancel')?.textContent ?? 'none');
   }, 1900);
 });
@@ -969,8 +977,8 @@ addEventListener('load', () => {
   assert.equal(data('coldstill'), 'false', 'All never ticks a server that cannot be changed');
   assert.equal(data('cfgtitle'), 'Config for 3 servers: this machine, farm, lab');
   assert.equal(data('cfggets'), 'local:local,environment:env-farm,environment:env-lab');
-  assert.equal(data('mixedplaceholder'), 'differs//1');
-  assert.equal(data('agents'), 'true:false true:false false:true', 'pi is left out on some servers only');
+  assert.equal(data('mixedplaceholder'), 'differs/');
+  assert.equal(data('agents'), 'true:false true:false true:true', 'pi is left out on some servers only: a dash, not on or off');
   assert.deepEqual(JSON.parse(data('saved')), [
     ['local:local', 'ccusage', '/srv/demo/shared', 'claude+pi'],
     ['environment:env-farm', 'ccusage', '/srv/demo/shared', 'claude'],
@@ -1106,8 +1114,9 @@ addEventListener('load', () => {
   }, 300);
   setTimeout(() => {
     mark('rows', names());
-    mark('options', [...document.querySelector('label.field select').options].map((o) => o.value).join('|'));
-    mark('legend', [...document.querySelectorAll('.legend .item')].map((n) => n.textContent).join('|'));
+    document.querySelector('.hf-trigger').click();
+    mark('options', [...document.querySelectorAll('.hf-list li .check')].map((n) => n.textContent).join('|'));
+    mark('legend', [...document.querySelectorAll('.legend .item .text')].map((n) => n.textContent).join('|'));
     mark('loadingrow', document.querySelectorAll('.host')[2]?.textContent ?? 'none');
     mark('chart', String(Boolean(document.querySelector('.bars'))));
     cancel().click();
@@ -1126,7 +1135,7 @@ addEventListener('load', () => {
   assert.equal(data('before'), 'this machine|box|server');
   assert.equal(data('nocancel'), 'true', 'no Cancel when nothing loads');
   assert.equal(data('rows'), 'this machine|box|server|server (2)', 'the removed server is gone and no row repeats');
-  assert.equal(data('options'), 'all|local:local|environment:env-new|environment:env-1|environment:env-2');
+  assert.equal(data('options'), 'this machine|box|server|server (2)', 'the Hosts filter lists each host once');
   assert.equal(data('legend'), 'server|this machine', 'the removed host\'s data is dropped; a host still loading keeps its last result');
   assert.match(data('loadingrow'), /loading… \d+ s of 180 s/);
   assert.equal(data('chart'), 'true', 'what came in is shown while others still load');
