@@ -237,7 +237,7 @@ for what is new.
    because it can be slow. Use it after importing or syncing another history, or after a ccusage
    price update.
 
-**What `--since` does** (ccusage 20.0.49 and 20.1.3; probed on a development machine, numbers only)
+**What `--since` does** (ccusage 20.1.3; probed on a development machine, numbers only)
 
 - `--since` takes `YYYY-MM-DD` or `YYYYMMDD` and is **inclusive**: the day itself is returned.
   Days are grouped in ccusage's time zone (`--timezone`, else the host's own), which is why the cache
