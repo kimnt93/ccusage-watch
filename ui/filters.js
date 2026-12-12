@@ -42,7 +42,7 @@ export function hostFilter(ctx) {
   const trigger = h('div', {
     class: 'hf-trigger', role: 'combobox', tabindex: '0', 'aria-haspopup': 'listbox', 'aria-expanded': state.menu.hosts ? 'true' : 'false',
     'aria-label': 'Hosts shown in the charts and totals',
-    onClick: () => { state.menu = { ...state.menu, hosts: !state.menu.hosts, range: false, search: '' }; ctx.render(); },
+    onClick: () => { state.menu = { ...state.menu, hosts: !state.menu.hosts, range: false, split: false, search: '' }; ctx.render(); },
     onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
   },
   !keys.length ? h('span', { class: 'muted', text: 'Refresh to list the hosts' })
@@ -104,7 +104,7 @@ export function rangePicker(ctx) {
     type: 'button', class: 'btn select', 'aria-haspopup': 'dialog', 'aria-expanded': state.menu.range ? 'true' : 'false',
     onClick: () => {
       const seed = custom ? range : { from: '', to: ctx.today };
-      state.menu = { ...state.menu, range: !state.menu.range, hosts: false, draft: { ...seed, error: '' } };
+      state.menu = { ...state.menu, range: !state.menu.range, hosts: false, split: false, draft: { ...seed, error: '' } };
       ctx.render();
     },
   }, h('span', { text: label }), h('span', { class: 'muted small', text: rangeText(range, ctx.today) }), icon(ICON_CHEVRON, 'ico chev'));

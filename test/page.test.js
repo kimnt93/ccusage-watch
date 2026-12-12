@@ -483,3 +483,132 @@ test('Merged and Raw model names: Merged folds cx/ and effort names and lists th
   assert.equal(switched('sent'), '{"modelNames":"raw"}');
   assert.match(switched('series'), /cx\/gpt-5-codex|-high|openrouter\//);
 });
+
+test('the cache on the page: Refresh asks incrementally, Reload all history asks first and then runs a full load, Clear cache clears', async (t) => {
+  if (skipNoChrome(t)) return;
+  const get = await drive(t, { checked: true, cache: 'incremental', steps: REFRESH }, `
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    mark('first', JSON.stringify(calls('refresh')));
+    mark('header', q('.title .muted').textContent);
+    mark('rows', all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+    q('.split .caret').click();
+    await wait(80);
+    mark('menu', all('.menu-item .menu-title').map((n) => n.textContent).join('|'));
+    mark('menuText', q('.split-menu').textContent);
+    all('.menu-item')[0].click();
+    await wait(80);
+    mark('dialog', q('.dialog h2')?.textContent);
+    mark('dialogText', q('.dialog')?.textContent);
+    mark('refreshesBeforeConfirm', calls('refresh').length);
+    button('Cancel').click();
+    await wait(80);
+    mark('dialogGone', !q('.dialog'));
+    mark('refreshesAfterCancel', calls('refresh').length);
+    q('.split .caret').click();
+    await wait(80);
+    all('.menu-item')[0].click();
+    await wait(80);
+    q('[data-reload]').click();
+    await wait(200);
+    mark('refreshes', JSON.stringify(calls('refresh')));
+    q('.split .caret').click();
+    await wait(80);
+    all('.menu-item')[1].click();
+    await wait(200);
+    mark('cleared', JSON.stringify(calls('cache.clear')));
+    mark('note', [...document.querySelectorAll('.note')].map((n) => n.textContent).find((x) => x.startsWith('Cache cleared')));
+  `, 3500);
+  assert.deepEqual(JSON.parse(get('first')), [{ host: 'all', mode: 'incremental' }]);
+  assert.match(get('header'), /4 days refreshed/);
+  assert.match(get('rows'), /pc-1last synced .* cached through 2026-12-11 · ccusage 20\.1\.3Refreshed 4 days since /);
+  assert.equal(get('menu'), 'Reload all history…|Clear cache');
+  assert.match(get('menuText'), /Slow on a long history/);
+  assert.equal(get('dialog'), 'Reload all history?');
+  assert.match(get('dialogText'), /can be slow/);
+  assert.match(get('dialogText'), /older day that was added later is not seen until you do/, 'the page says an older imported day needs Reload all history');
+  assert.match(get('dialogText'), /price update/);
+  assert.equal(get('refreshesBeforeConfirm'), '1', 'nothing ran before the confirmation');
+  assert.equal(get('dialogGone'), 'true');
+  assert.equal(get('refreshesAfterCancel'), '1', 'Cancel in the dialog runs nothing');
+  assert.deepEqual(JSON.parse(get('refreshes')), [{ host: 'all', mode: 'incremental' }, { host: 'all', mode: 'full' }]);
+  assert.deepEqual(JSON.parse(get('cleared')), [{ host: 'all' }]);
+  assert.match(get('note'), /next Refresh calls ccusage for the whole history/);
+});
+
+test('the cache on the page: first load, an automatic rebuild and a host that failed are each said on its row, and the old numbers stay', async (t) => {
+  if (skipNoChrome(t)) return;
+  const first = await drive(t, { checked: true, cache: 'first', steps: REFRESH }, `
+    mark('rows', all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+    mark('header', q('.title .muted').textContent);
+  `);
+  assert.match(first('rows'), /pc-1.*First load: ccusage was asked for everything/);
+  assert.match(first('header'), /full load/);
+  const rebuilt = await drive(t, { checked: true, cache: 'rebuilt', steps: REFRESH }, `
+    mark('rows', all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+  `);
+  assert.match(rebuilt('rows'), /Cache rebuilt: ccusage was updated/);
+  assert.match(rebuilt('rows'), /Cache rebuilt: its Config or Offline changed/);
+  assert.match(rebuilt('rows'), /Cache rebuilt: the cache could not be read/);
+  const failed = await drive(t, { checked: true, cache: 'failed', steps: REFRESH }, `
+    const row = all('.servers .host').find((li) => li.querySelector('.name').textContent === 'pc-3');
+    mark('row', row.textContent.replace(/\\s+/g, ' '));
+    mark('data', all('table').some((table) => table.textContent.includes('pc-3')));
+    mark('dot', row.querySelector('.dot').className);
+    mark('rowState', row.dataset.state);
+  `);
+  assert.match(failed('row'), /did not answer in time \(180 s\).*Showing the cache from 2026-12-10 14:30; it was not changed/);
+  assert.equal(failed('data'), 'true', 'the failed host still has its old numbers on the page');
+  assert.match(failed('dot'), /dot s\d/, 'and its colour');
+  assert.equal(failed('rowState'), 'error', 'but its row still says it failed');
+  const refused = await drive(t, { checked: true, cache: 'refused', steps: REFRESH }, `
+    mark('rows', all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+  `);
+  assert.match(refused('rows'), /The new days were not used \(day 2020-01-01 is before the requested start 2026-12-07\).*Reload all history/);
+});
+
+test('the cache on the page: Refresh and its menu are off while loading, and the Config area lists the cache and clears it', async (t) => {
+  if (skipNoChrome(t)) return;
+  const loading = await drive(t, { checked: true, cache: 'loading', steps: REFRESH }, `
+    mark('refresh', button('Refreshing')?.disabled);
+    mark('caret', q('.split .caret').disabled);
+    mark('cancel', Boolean(button('Cancel')));
+    mark('rows', all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+  `);
+  assert.equal(loading('refresh'), 'true');
+  assert.equal(loading('caret'), 'true');
+  assert.equal(loading('cancel'), 'true');
+  assert.match(loading('rows'), /pc-2.*loading… \d+ s of 180 s/);
+  const config = await drive(t, { checked: true, cache: 'incremental', steps: [...REFRESH, { btn: 'Config', wait: 300 }] }, `
+    const card = q('.cachearea');
+    mark('rows', all('.cachearea .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
+    mark('text', card.textContent);
+    mark('buttons', all('.cachearea button').map((b) => b.textContent).join('|'));
+    button('Clear cache')?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    mark('cleared', JSON.stringify(calls('cache.clear')));
+    all('.cachearea .btn.small')[1]?.click();
+    await new Promise((r) => setTimeout(r, 150));
+    mark('one', JSON.stringify(calls('cache.clear')));
+  `, 3500);
+  assert.match(config('rows'), /pc-1\d+ kB · 316 days, 64 sessions \(2 marked ≥\) · from 2025-11-07 through 2026-12-11/);
+  assert.match(config('text'), /no prompt or chat text/);
+  assert.match(config('text'), /minus 3 days/);
+  assert.match(config('buttons'), /^Clear cache\|Clear\|Clear/);
+  assert.deepEqual(JSON.parse(config('cleared')), [{ host: 'all' }]);
+  assert.deepEqual(JSON.parse(config('one')).at(-1), { host: 'environment:demo-pc-2' });
+});
+
+test('the Sessions view marks a session whose figures are only a lower bound, and says why', async (t) => {
+  if (skipNoChrome(t)) return;
+  const get = await drive(t, { checked: true, cache: 'incremental', approx: true, steps: [...REFRESH, { tab: 'Sessions', wait: 300 }] }, `
+    const cells = all('td[data-approx]');
+    mark('cells', cells.length);
+    mark('first', cells[0].textContent);
+    mark('title', cells[0].title.slice(0, 40));
+    mark('note', q('[data-approx-note]')?.textContent);
+  `, 3500);
+  assert.equal(get('cells'), '2');
+  assert.match(get('first'), /^≥ /);
+  assert.match(get('title'), /^At least: this session ran across/);
+  assert.match(get('note'), /≥ marks 2 sessions that began before the days the last Refresh read.*lower bound until you press Reload all history/);
+});

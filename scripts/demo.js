@@ -1,6 +1,7 @@
 // Invented data for the README images and the page tests. Every host, folder, model, number and
 // session here is made up; nothing on this computer is read.
-import { validate } from '../lib/config.js';
+import { EMPTY, validate } from '../lib/config.js';
+import { encode, fromFull } from '../lib/history.js';
 import { commandPreview, installText } from '../lib/scripts.js';
 import { FIXED, HARNESSES, NOT_APPLICABLE, OPTIONS, SCHEMA_VERSION, BASE_VERSION } from '../lib/options.js';
 
@@ -152,5 +153,10 @@ export function demoState(now = Date.UTC(2026, 11, 11, 10, 30)) {
     'environment:demo-pc-3': { host: 'environment:demo-pc-3', ...configOf({}, { ccusage: 'ccusage', folders: ['/srv/demo/quiet-fern'] }) },
     'environment:demo-pc-4': { host: 'environment:demo-pc-4', ...configOf({}, { ccusage: 'ccusage', folders: [] }) },
   };
-  return { now, latest: { version: LATEST, at: now - 120_000 }, hosts, reports, configs, command: installText({ ccusage: '' }, LATEST), outdatedNote: OUTDATED };
+  // What the cache would hold for each demo host: the size is that of the real encoder over the invented report.
+  const caches = Object.fromEntries(Object.entries(reports).map(([key, rep]) => {
+    const record = fromFull(rep, { host: key, config: EMPTY, offline: false, version: '20.1.3', now: now - 4_000 });
+    return [key, { bytes: encode(record).z.length, days: record.days.length, sessions: record.sessions.length, first: record.days[0].date, through: record.meta.through }];
+  }));
+  return { now, latest: { version: LATEST, at: now - 120_000 }, hosts, reports, configs, caches, command: installText({ ccusage: '' }, LATEST), outdatedNote: OUTDATED };
 }

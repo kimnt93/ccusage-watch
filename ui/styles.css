@@ -376,3 +376,20 @@ input[type="date"] { color-scheme: inherit; }
 .rp-custom .field { flex: 1 1 120px; }
 .dtick { display: inline-flex; margin-right: 18px; }
 .dialog .row.end { margin-top: 4px; }
+
+/* ---- the cache: split Refresh, its menu, the per-host lines, the Cache card ---- */
+.split { position: relative; display: inline-flex; }
+.split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .caret { padding: 0 6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgb(255 255 255 / .28); }
+.split > .caret.failed { border-left-color: var(--destructive); }
+.split-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 6; width: 340px; padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 6px 24px rgb(0 0 0 / .18); }
+.menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 9px; text-align: left; font: inherit; color: var(--fg); background: transparent; border: 0; border-radius: calc(var(--radius) - 4px); cursor: pointer; }
+.menu-item:hover { background: var(--accent); color: var(--accent-fg); }
+.menu-item:hover .muted { color: inherit; }
+.menu-title { font-weight: 500; font-size: 12.5px; }
+.cache-line { flex: 1 1 100%; padding-left: 15px; overflow-wrap: anywhere; }
+.host[data-state="error"] .cache-line.muted { color: var(--muted-fg); }
+.cachearea .host { gap: 4px 10px; }
+.cachearea .host .btn { margin-left: auto; }
+.dialog .plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+td[data-approx] { font-style: italic; }

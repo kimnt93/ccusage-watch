@@ -22,6 +22,7 @@ const GROUPS = [['machine', 'Machine'], ['harness', 'Harness'], ['model', 'Model
 const KIND_COLUMNS = [['input', 'Input'], ['output', 'Output'], ['cacheWrite', 'Cache write'], ['cacheRead', 'Cache read']];
 
 const ICON_REFRESH = 'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5';
+const ICON_CHEVRON = 'M6 9l6 6 6-6';
 const ICON_SETTINGS = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z';
 
 export function createApp({ ask, root = document.getElementById('app'), now = () => Date.now() }) {
@@ -34,7 +35,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     legend: { machine: null, harness: null, model: null },
     names: 'merged',
     keepLatest: true,
-    menu: { hosts: false, range: false, search: '', draft: null },
+    menu: { hosts: false, range: false, split: false, search: '', draft: null },
+    // The local history cache: what the Config area lists, the dialog that asks before Reload all
+    // history, and the last word on Clear cache.
+    cache: null,
+    reload: false,
+    cacheNote: '',
     sort: { key: 'last', desc: true },
     limit: PAGE,
     known: [],
@@ -129,7 +135,8 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       const seen = state.hosts.get(host.key);
       const fresh = !seen || seen.job !== status.job || seen.state !== host.state;
       state.hosts.set(host.key, { ...host, job: status.job });
-      if (fresh && host.state === 'ok' && host.parts > 0) {
+      const shown = host.state === 'ok' || host.cache?.stale;
+      if (fresh && shown && host.parts > 0) {
         try {
           const report = await takeReport(status.job, host);
           if (report) state.reports.set(host.key, { name: host.name, report, at: host.refreshedAt });
@@ -137,7 +144,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
           state.hosts.set(host.key, { ...host, job: status.job, state: 'error', message: `${host.name}: the result could not be read` });
         }
       }
-      if (host.state === 'error') state.reports.delete(host.key);
+      if (host.state === 'error' && !host.cache?.stale) state.reports.delete(host.key);
     }
     if (write) return;
     if (!status.running) {
@@ -192,24 +199,26 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running && !timer) timer = setTimeout(poll, 1_000);
   }
 
-  function startRefresh() {
+  // mode 'full' is Reload all history; the default asks ccusage only for the newest days when it can.
+  function startRefresh(mode = 'incremental') {
     state.running = true;
     state.kind = 'load';
     state.failed = false;
     state.batch = null;
+    state.cacheNote = '';
     render();
-    begin(() => ask('refresh', { host: 'all' }));
+    begin(() => ask('refresh', { host: 'all', mode }));
   }
 
   // Refresh first asks whether Keep ccusage latest has hosts to ask about (one time per host).
   let asking = false;
-  async function refresh() {
+  async function refresh(mode = 'incremental') {
     if (state.running || asking) return;
     asking = true;
     try {
       const answer = await ask('consent.get', {});
       if (answer?.ok && answer.needed) {
-        openConsentDialog(answer, true);
+        openConsentDialog(answer, true, mode);
         return;
       }
     } catch {
@@ -217,11 +226,11 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     } finally {
       asking = false;
     }
-    startRefresh();
+    startRefresh(mode);
   }
 
-  function openConsentDialog(answer, forRefresh) {
-    state.consentAsk = { ...answer, forRefresh };
+  function openConsentDialog(answer, forRefresh, mode = 'incremental') {
+    state.consentAsk = { ...answer, forRefresh, mode };
     state.consentTicks = new Set(answer.items.filter((item) => item.allowed).map((item) => item.key));
     state.everyHours = answer.everyHours ?? state.everyHours;
     render();
@@ -239,7 +248,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   }
 
   async function saveConsent() {
-    const { token, forRefresh } = state.consentAsk;
+    const { token, forRefresh, mode } = state.consentAsk;
     const allowed = [...state.consentTicks];
     state.consentAsk = null;
     try {
@@ -250,14 +259,51 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       state.checkNote = 'The choice could not be saved; nothing will be updated.';
     }
     render();
-    if (forRefresh) startRefresh();
+    if (forRefresh) startRefresh(mode);
   }
 
   function closeConsent(proceed) {
-    const { forRefresh } = state.consentAsk;
+    const { forRefresh, mode } = state.consentAsk;
     state.consentAsk = null;
     render();
-    if (forRefresh && proceed) startRefresh();
+    if (forRefresh && proceed) startRefresh(mode);
+  }
+
+  // ---- the cache ----
+
+  async function readCache() {
+    try {
+      state.cache = await ask('cache.info', {});
+    } catch {
+      state.cache = null;
+    }
+  }
+
+  async function clearCache(host = 'all') {
+    if (state.running) return;
+    state.menu = { ...state.menu, split: false };
+    try {
+      const answer = await ask('cache.clear', { host });
+      state.cacheNote = answer?.ok
+        ? 'Cache cleared. The next Refresh calls ccusage for the whole history, like the first one.'
+        : 'The cache was not cleared: another load, install or update is running.';
+    } catch {
+      state.cacheNote = 'The cache could not be cleared.';
+    }
+    await readCache();
+    render();
+  }
+
+  function askReload() {
+    if (state.running) return;
+    state.menu = { ...state.menu, split: false };
+    state.reload = true;
+    render();
+  }
+
+  function confirmReload() {
+    state.reload = false;
+    refresh('full');
   }
 
   function check() {
@@ -347,7 +393,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   async function openConfig() {
     state.configOpen = !state.configOpen;
     state.configNote = '';
-    if (state.configOpen) await loadConfig();
+    if (state.configOpen) await Promise.all([loadConfig(), readCache()]);
     render();
   }
 
@@ -426,18 +472,54 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
 
   // ---- pieces ----
 
+  // What the last Refresh did with the cache, in a few words for the header.
+  function cacheSummary() {
+    const lines = [...state.hosts.values()].map((host) => host.cache).filter(Boolean);
+    if (!lines.length || state.failed) return '';
+    if (lines.every((c) => c.mode === 'incremental')) {
+      const days = Math.max(...lines.map((c) => c.refreshed));
+      return `${days} day${days === 1 ? '' : 's'} refreshed`;
+    }
+    if (lines.some((c) => c.mode === 'full')) return 'full load';
+    return '';
+  }
+
+  // Refresh, with a caret for the two rarer actions. Refresh asks ccusage only for the newest days
+  // when a cache allows it; Reload all history calls everything and needs a confirmation.
+  function refreshControl(failed, writing) {
+    const busy = state.running;
+    const main = h('button', {
+      type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: () => refresh(), disabled: busy,
+      'aria-busy': busy ? 'true' : null,
+      title: 'Asks ccusage only for the newest days when this machine has a cache of the host; the first Refresh reads everything.',
+    }, icon(ICON_REFRESH, busy && !writing ? 'ico spin' : 'ico'),
+    h('span', { text: busy && !writing ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
+    const caret = h('button', {
+      type: 'button', class: `btn caret ${failed ? 'failed' : 'primary'}`, disabled: busy,
+      'aria-label': 'More: Reload all history, Clear cache', 'aria-haspopup': 'menu', 'aria-expanded': state.menu.split ? 'true' : 'false',
+      onClick: (e) => {
+        e.stopPropagation();
+        state.menu = { hosts: false, range: false, search: '', draft: null, split: !state.menu.split };
+        render();
+      },
+    }, icon(ICON_CHEVRON, 'ico'));
+    const item = (title, text, onClick) => h('button', { type: 'button', role: 'menuitem', class: 'menu-item', onClick },
+      h('span', { class: 'menu-title', text: title }), h('span', { class: 'muted small', text }));
+    const menu = state.menu.split && !busy ? h('div', { class: 'split-menu card', role: 'menu', onClick: (e) => e.stopPropagation() },
+      item('Reload all history\u2026', 'Calls ccusage for everything again and rebuilds the cache. Slow on a long history. Use it after importing or syncing another history, or after a ccusage price update.', askReload),
+      item('Clear cache', 'Forgets what is kept here for every host. The next Refresh calls everything, like the first one.', () => clearCache('all'))) : null;
+    return h('div', { class: 'split' }, main, caret, menu);
+  }
+
   function header() {
     const failed = state.failed && !state.running;
     const writing = state.running && state.kind !== 'load';
-    const button = h('button', {
-      type: 'button', class: failed ? 'btn failed' : 'btn primary', onClick: refresh, disabled: state.running,
-      'aria-busy': state.running ? 'true' : null,
-    }, icon(ICON_REFRESH, state.running && !writing ? 'ico spin' : 'ico'),
-    h('span', { text: state.running && !writing ? 'Refreshing' : failed ? 'Retry' : 'Refresh' }));
-    const loaded = state.running ? (writing ? 'changing hosts…' : 'refreshing…')
+    const button = refreshControl(failed, writing);
+    const summary = cacheSummary();
+    const loaded = state.running ? (writing ? 'changing hosts\u2026' : 'refreshing\u2026')
       : failed ? 'refresh failed, see below'
-        : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}` : 'not loaded yet';
-    const offline = h('label', { class: 'switch', title: 'Ticked: ccusage uses its cached prices and fetches nothing. Used from the next Refresh.' },
+        : state.lastLoaded ? `loaded ${ago(state.lastLoaded, now())}${summary ? ` \u00b7 ${summary}` : ''}` : 'not loaded yet';
+    const offline = h('label', { class: 'switch', title: 'Ticked: ccusage uses its cached prices and fetches nothing. Used from the next Refresh; it makes the next Refresh read everything again.' },
       h('input', { type: 'checkbox', checked: state.offline, disabled: state.running, onChange: (e) => setSetting({ offline: e.target.checked }) }),
       h('span', { text: 'Offline' }));
     const keep = h('label', { class: 'switch', title: 'On: Refresh may install the version the last Check for updates returned, on the hosts you allowed, at most once per host every 6 hours. Off: Refresh never changes a host.' },
@@ -448,7 +530,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('span', { class: failed ? 'error' : 'muted', text: loaded, title: state.lastLoaded ? clock(state.lastLoaded) : null })),
       h('div', { class: 'row' }, keep, offline, state.running ? h('button', {
         type: 'button', class: 'btn', onClick: cancel, disabled: state.cancelling,
-        text: state.cancelling ? 'Cancelling…' : 'Cancel',
+        text: state.cancelling ? 'Cancelling\u2026' : 'Cancel',
       }) : null, button));
   }
 
@@ -459,7 +541,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       onClick: () => {
         state.view = id;
         state.limit = PAGE;
-        state.menu = { hosts: false, range: false, search: '', draft: null };
+        state.menu = { hosts: false, range: false, split: false, search: '', draft: null };
         render();
       },
     })));
@@ -513,7 +595,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       state.warning ? h('li', { class: 'host', 'data-state': 'error' }, h('span', { class: 'dot' }),
         h('span', { text: state.warning })) : null,
       ...rows.map((host) => {
-        const text = host.state === 'ok' ? `loaded ${clock(host.refreshedAt)}`
+        const text = host.state === 'ok' ? syncText(host)
           : host.state === 'error' ? host.message : loadingText(host);
         const box = tick({
           checked: state.picked.has(host.key), disabled: state.running || Boolean(host.blocked),
@@ -540,11 +622,28 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
           host.outdated ? h('span', { class: 'badge warn', text: host.outdated, title: `ccusage ${host.version || 'version unknown'}${state.latest ? `, latest ${state.latest.version}` : ''}` }) : null,
           host.update ? h('span', { class: 'muted small', text: host.update }) : null,
           host.note ? h('span', { class: 'badge', text: host.note }) : null,
+          ...cacheLines(host),
           ...(host.skipped ?? []).map((skip) => h('span', {
             class: 'badge warn', text: `${skip.agent}: ${skip.reason}, not counted`,
           })));
       })));
   }
+
+  // The cache says what it did and what it holds, on the host's own row.
+  function cacheLines(host) {
+    const cache = host.cache;
+    if (!cache || host.state === 'running' || host.state === 'waiting') return [];
+    return [
+      h('span', { class: 'cache-line muted small', 'data-cache': cache.mode, text: cache.text }),
+      cache.warn ? h('span', { class: 'cache-line badge warn', text: cache.warn }) : null,
+    ];
+  }
+
+  // The status text of a host row: when its numbers were last synced, how far the cache reaches and
+  // which ccusage made them.
+  const syncText = (host) => (host.cache
+    ? `last synced ${clock(host.cache.fetchedAt)} \u00b7 cached through ${host.cache.through} \u00b7 ccusage ${host.cache.ccusage || 'version unknown'}`
+    : `loaded ${clock(host.refreshedAt)}`);
 
   const RESULT = { ok: 'done', skipped: 'skipped', waiting: 'waiting', running: 'running' };
 
@@ -599,6 +698,45 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
         h('div', { class: 'row end' },
           h('button', { type: 'button', class: 'btn', text: 'Cancel', onClick: () => { state.confirm = null; render(); } }),
           h('button', { type: 'button', class: 'btn primary', text: 'Confirm', onClick: confirmRun }))));
+  }
+
+  // Reload all history asks first: it reads everything again, which can take minutes.
+  function reloadDialog() {
+    if (!state.reload) return null;
+    const limit = state.timeoutMs ? Math.round(state.timeoutMs / 1000) : 180;
+    return h('div', { class: 'scrim' },
+      h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Reload all history?' },
+        h('h2', { class: 'dtitle', text: 'Reload all history?' }),
+        h('p', { class: 'muted', text: `Calls ccusage for the whole history on every host and rebuilds this machine\u2019s cache of each. That can be slow on a long history: each host has its own limit of ${limit} s, and a host that does not answer in time keeps the cache it had.` }),
+        h('ul', { class: 'plain' },
+          h('li', { text: 'Use it after importing or syncing another history. A normal Refresh reads only the newest days, so an older day that was added later is not seen until you do.' }),
+          h('li', { text: 'Use it after a ccusage price update. Cost is ccusage\u2019s own number for each day as it was loaded; a cached day keeps that number until it is reloaded.' }),
+          h('li', { text: 'Days that ccusage can no longer find on a host (for example logs that were deleted) are dropped from the cache.' })),
+        h('div', { class: 'row end' },
+          h('button', { type: 'button', class: 'btn', text: 'Cancel', onClick: () => { state.reload = false; render(); } }),
+          h('button', { type: 'button', class: 'btn primary', 'data-reload': '1', text: 'Reload all history', onClick: confirmReload }))));
+  }
+
+  const kib = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} kB`);
+
+  // What the plugin keeps on this machine, per host, and the way to clear it. Counts only, never rows.
+  function cacheArea() {
+    if (!state.configOpen) return null;
+    const info = state.cache;
+    const hosts = info?.hosts ?? [];
+    return h('section', { class: 'card cachearea' },
+      h('div', { class: 'row spread' }, h('h2', { text: 'Cache' }),
+        h('button', { type: 'button', class: 'btn', disabled: state.running || !hosts.length, onClick: () => clearCache('all'), text: 'Clear cache' })),
+      !info ? h('p', { class: 'muted', text: 'Reading the cache\u2026' }) : null,
+      info && !hosts.length ? h('p', { class: 'muted', text: 'Nothing is kept yet. The first Refresh calls ccusage for everything and keeps the result here.' }) : null,
+      hosts.length ? h('ul', { class: 'hosts' }, ...hosts.map((host) => h('li', { class: 'host' },
+        h('span', { class: 'name', text: host.name }),
+        h('span', { class: 'muted', text: host.state === 'ok'
+          ? `${kib(host.bytes)} \u00b7 ${host.days} days, ${host.sessions} sessions${host.approx ? ` (${host.approx} marked \u2265)` : ''} \u00b7 from ${host.first || '\u2014'} through ${host.through} \u00b7 last synced ${clock(host.fetchedAt)} \u00b7 last full load ${clock(host.fullAt)} \u00b7 ccusage ${host.ccusage || 'version unknown'}`
+          : 'cannot be read; the next Refresh reads everything again' }),
+        h('button', { type: 'button', class: 'btn small', disabled: state.running, onClick: () => clearCache(host.host), text: 'Clear' })))) : null,
+      state.cacheNote ? h('p', { class: 'note', text: state.cacheNote }) : null,
+      h('p', { class: 'muted small', text: `Kept in this plugin\u2019s own storage on this machine only: the figures the page shows (tokens, cost, models, agents, session ids and project folder names), no prompt or chat text. Refresh asks ccusage for the days since the last load minus ${info?.rules?.overlapDays ?? 3} days (and a day for time zones), and replaces those days. It rebuilds everything by itself when ccusage or this host\u2019s Config changes, when the cache is unreadable or from another plugin version, and after ${info?.rules?.fullMaxAgeDays ?? 30} days. At most ${info?.rules?.maxDays ?? 1830} days and ${(info?.rules?.maxSessions ?? 20000).toLocaleString('en-US')} sessions per host are kept, the newest first.` }));
   }
 
   function stat(label, value, title, ...extra) {
@@ -822,11 +960,14 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       all ? h('td', { class: 'nowrap' }, h('span', { class: `swatch ${tone(row.host)}` }), h('span', { text: row.host })) : null,
       h('td', {}, h('div', { class: 'models', text: modelText(row.models, unpriced) }),
         h('div', { class: 'muted small', text: row.agents.join(', ') })),
-      h('td', { class: 'num', text: compact(row.total), title: `${full(row.total)} tokens · input ${full(row.input)} · output ${full(row.output)} · cache write ${full(row.cacheWrite)} · cache read ${full(row.cacheRead)}` }),
-      h('td', { class: 'num', text: money(row.cost) }),
+      h('td', { class: 'num', 'data-approx': row.approx ? '1' : null, text: `${row.approx ? '\u2265 ' : ''}${compact(row.total)}`, title: `${row.approx ? 'At least: this session ran across the start of the days the last Refresh read, so only a lower bound is kept until Reload all history. ' : ''}${full(row.total)} tokens · input ${full(row.input)} · output ${full(row.output)} · cache write ${full(row.cacheWrite)} · cache read ${full(row.cacheRead)}` }),
+      h('td', { class: 'num', text: `${row.approx ? '\u2265 ' : ''}${money(row.cost)}` }),
       h('td', { class: 'nowrap muted', text: row.last ? clock(Date.parse(row.last)) : '—', title: row.last })));
+    const approx = sorted.filter((row) => row.approx).length;
     return h('section', { class: 'card' }, h('table', { class: 'sessions' },
-      h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows)), more(sorted.length));
+      h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows)),
+    approx ? h('p', { class: 'note muted', 'data-approx-note': '1', text: `\u2265 marks ${approx} session${approx === 1 ? '' : 's'} that began before the days the last Refresh read: their tokens and cost are a lower bound until you press Reload all history. The daily, weekly and monthly figures are not affected.` }) : null,
+    more(sorted.length));
   }
 
   function empty() {
@@ -841,7 +982,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Running ccusage…' }),
-        h('p', { class: 'muted', text: 'A long history can take a few minutes. Each host appears as soon as it answers.' }));
+        h('p', { class: 'muted', text: 'The first load of a long history can take a few minutes; a Refresh after that asks only for the newest days. Each host appears as soon as it answers.' }));
     }
     if (state.reports.size && state.filter !== null) {
       return h('section', { class: 'card empty-state' },
@@ -855,7 +996,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     }
     return h('section', { class: 'card empty-state' },
       h('p', { text: 'Press Refresh to run ccusage on the chosen host.' }),
-      h('p', { class: 'muted', text: 'Nothing runs until you do. Results stay in this panel only and are gone when it closes.' }));
+      h('p', { class: 'muted', text: 'Nothing runs until you do. The first load calls ccusage for the whole history and keeps it in a cache on this machine; later Refreshes ask only for the newest days. Results are shown in this panel and are gone when it closes.' }));
   }
 
   // Sessions kept by the legend: a machine series is a host, a harness series an agent, a model
@@ -923,9 +1064,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
       state, ask, render, nameOf, targets, asked, askToRun, saveConfig, versionOf,
       resetAll: () => resetAll(configContext()), paintPreview: () => state.draft.previewNode && paintPreview(configContext(), state.draft.previewNode),
     });
-    root.replaceChildren(header(), controls(), updatesPanel(updatesContext()) ?? '', config ?? '', hostList() ?? '', batchArea() ?? '', ...body.filter(Boolean),
-      h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports.' }),
-      dialog() ?? '', consentDialog({ state, saveConsent, closeConsent }) ?? '');
+    root.replaceChildren(header(), controls(), state.cacheNote && !state.configOpen ? h('p', { class: 'note', text: state.cacheNote }) : '', updatesPanel(updatesContext()) ?? '', config ?? '', cacheArea() ?? '', hostList() ?? '', batchArea() ?? '', ...body.filter(Boolean),
+      h('footer', { class: 'muted small', text: 'Cost is ccusage\'s estimate from its cached price list, not a bill. Tokens and cost are exactly what ccusage reports, as they were when each day was loaded: a later price update reaches an older day after Reload all history.' }),
+      dialog() ?? '', reloadDialog() ?? '', consentDialog({ state, saveConsent, closeConsent }) ?? '');
   }
 
   const configContext = () => ({
@@ -936,13 +1077,13 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
 
   // A click anywhere else, or Escape, closes the open Hosts or Range menu.
   const closeMenus = () => {
-    if (!state.menu.hosts && !state.menu.range) return;
-    state.menu = { hosts: false, range: false, search: '', draft: null };
+    if (!state.menu.hosts && !state.menu.range && !state.menu.split) return;
+    state.menu = { hosts: false, range: false, split: false, search: '', draft: null };
     render();
   };
   root.ownerDocument.addEventListener('click', (e) => {
     const path = e.composedPath();
-    if (!path.some((node) => node.classList?.contains('hostfilter') || node.classList?.contains('rangepick'))) closeMenus();
+    if (!path.some((node) => node.classList?.contains('hostfilter') || node.classList?.contains('rangepick') || node.classList?.contains('split'))) closeMenus();
   });
   root.ownerDocument.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 

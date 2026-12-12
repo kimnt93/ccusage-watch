@@ -44,11 +44,30 @@ function standIn(data, shot) {
     return 0;
   };
   const known = data.hosts.map(({ key, id, name, kind }) => ({ key, id, name, kind }));
+  // shot.cache draws what the cache says on each row: first (nothing cached), incremental, rebuilt (an
+  // automatic full load), failed (a host that did not answer keeps its old cache), refused (an answer
+  // that failed its checks), or loading (a Refresh that is still running).
+  const day = (n) => new Date(data.now - n * 86_400_000).toISOString().slice(0, 10);
+  const cacheOf = (host) => {
+    const kind = shot.cache;
+    const held = data.caches[host.key];
+    if (!kind || !held || host.state === 'error' && kind !== 'failed') return null;
+    const base = { mode: 'incremental', through: day(0), fetchedAt: data.now - 4_000, ccusage: host.version || '20.1.3', days: held.days, refreshed: 4, approx: 0, kept: false, stale: false, warn: '', text: `Refreshed 4 days since ${day(5)}; older days come from the cache` };
+    if (kind === 'first') return { ...base, mode: 'full', refreshed: held.days, text: 'First load: ccusage was asked for everything' };
+    if (kind === 'rebuilt' && host.key === 'local:local') return { ...base, mode: 'full', refreshed: held.days, ccusage: '20.1.3', text: 'Cache rebuilt: ccusage was updated' };
+    if (kind === 'rebuilt' && host.key === 'environment:demo-pc-2') return { ...base, mode: 'full', refreshed: held.days, text: 'Cache rebuilt: its Config or Offline changed' };
+    if (kind === 'rebuilt' && host.key === 'environment:demo-pc-3') return { ...base, mode: 'full', refreshed: held.days, text: 'Cache rebuilt: the cache could not be read' };
+    if (kind === 'failed' && host.key === 'environment:demo-pc-3') return { ...base, mode: 'stale', stale: true, kept: true, refreshed: 0, through: day(1), fetchedAt: data.now - 3_600_000 * 20, text: 'Showing the cache from 2026-12-10 14:30; it was not changed.' };
+    if (kind === 'refused' && host.key === 'environment:demo-pc-6') return { ...base, mode: 'kept', kept: true, refreshed: 0, fetchedAt: data.now - 3_600_000 * 20, text: 'The new days were not used (day 2020-01-01 is before the requested start 2026-12-07); showing the cache from 2026-12-10 14:30. Press Reload all history to read everything again.' };
+    return base;
+  };
   const lines = (extra = {}) => data.hosts.map((host) => {
     const status = !latest ? '' : host.status === 'missing' || host.status === 'unreachable' ? host.status
       : compare(host.version, latest.version) < 0 ? 'outdated' : 'current';
     const outdated = latest && status === 'outdated' ? data.outdatedNote : data.reports[host.key]?.placeholder ? data.outdatedNote : '';
-    return { ...host, status, outdated, parts: data.reports[host.key] ? 1 : 0, ...extra[host.key] };
+    const failed = shot.cache === 'failed' && host.key === 'environment:demo-pc-3';
+    const merged = { ...host, status, outdated, parts: data.reports[host.key] ? 1 : 0, ...(failed ? { state: 'error', code: 'timeout', message: 'pc-3 did not answer in time (180 s)' } : {}), ...extra[host.key] };
+    return { ...merged, cache: cacheOf(merged) };
   });
   let job = { job: 1, kind: 'load', running: false };
   const view = (kind, hosts, running) => ({ job: job.job, kind, running, timeoutMs: kind === 'check' ? 60000 : kind === 'load' ? 180000 : 600000,
@@ -90,7 +109,18 @@ function standIn(data, shot) {
       shot.consentNeeded = false;
       return { ok: true, consent };
     }
-    if (name === 'refresh') { job = { job: 1, kind: 'load' }; return view('load', lines(), false); }
+    if (name === 'refresh') {
+      job = { job: 1, kind: 'load' };
+      if (shot.cache === 'loading') {
+        const at = Date.now();
+        return view('load', lines({ 'local:local': {}, 'environment:demo-pc-2': { state: 'running', startedAt: at - 9_000, parts: 0 }, 'environment:demo-pc-3': { state: 'running', startedAt: at - 41_000, parts: 0 }, 'environment:demo-pc-6': { state: 'waiting', parts: 0 } }), true);
+      }
+      return view('load', lines(), false);
+    }
+    if (name === 'cache.info') {
+      return { hosts: data.hosts.filter((h) => data.caches[h.key] && h.state === 'ok').map((h) => ({ host: h.key, name: h.name, state: 'ok', ...data.caches[h.key], fetchedAt: data.now - 4_000, fullAt: data.now - 9 * 86_400_000, ccusage: h.version || '20.1.3', approx: h.key === 'local:local' ? 2 : 0 })), rules: { overlapDays: 3, fullMaxAgeDays: 30, maxDays: 1830, maxSessions: 20000 } };
+    }
+    if (name === 'cache.clear') return { ok: true, cleared: [] };
     if (name === 'check') {
       latest = data.latest;
       job = { job: 2, kind: 'check', done: false };
@@ -98,11 +128,18 @@ function standIn(data, shot) {
       return view('check', lines(Object.fromEntries(data.hosts.map((h) => [h.key, { state: 'running', startedAt: Date.now() - 1000 }]))), true);
     }
     if (name === 'status') {
+      if (shot.cache === 'loading') return view('load', lines({ 'environment:demo-pc-2': { state: 'running', startedAt: Date.now() - 9_000, parts: 0 }, 'environment:demo-pc-3': { state: 'running', startedAt: Date.now() - 41_000, parts: 0 }, 'environment:demo-pc-6': { state: 'waiting', parts: 0 } }), true);
       if (job.kind === 'check') return view('check', job.done ? lines() : lines(Object.fromEntries(data.hosts.map((h) => [h.key, { state: 'running', startedAt: Date.now() - 1000 }]))), !job.done);
       if (job.kind === 'update') return view('update', batch(), true);
       return view('load', lines(), false);
     }
-    if (name === 'take') return { part: 0, parts: 1, text: JSON.stringify(data.reports[input.host]) };
+    if (name === 'take') {
+      const report = data.reports[input.host];
+      // shot.approx: two sessions of this machine ran across the start of the last Refresh's days.
+      const marked = shot.approx && input.host === 'local:local'
+        ? { ...report, sessions: report.sessions.map((row, i) => (i === 1 || i === 4 ? { ...row, approx: true } : row)) } : report;
+      return { part: 0, parts: 1, text: JSON.stringify(marked) };
+    }
     if (name === 'cancel') return view(job.kind, [], false);
     if (name === 'preview') return confirmFor(input.kind, input.hosts);
     if (name === 'run') { job = { job: 3, kind: 'update' }; return view('update', batch(), true); }
@@ -143,6 +180,7 @@ function standIn(data, shot) {
         const columns = document.querySelectorAll('.bars .col');
         columns[Math.min(step.hover, columns.length - 1)].dispatchEvent(new MouseEvent('mouseenter'));
       } else if (step.focus) document.querySelector(step.focus).focus();
+      else if (step.run) new Function(step.run)();
       await wait(step.wait ?? 80);
     }
   });
