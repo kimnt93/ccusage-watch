@@ -2,7 +2,9 @@
 
 An Orca plugin that shows [ccusage](https://github.com/ryoppippi/ccusage) token use and its cost
 estimate for every Orca node: this machine and the Orca servers saved in the Orca app where the
-plugin is installed. It reads nothing until you press **Refresh**.
+plugin is installed. It reads nothing until you press **Refresh**. The first Refresh asks ccusage for
+the whole history and keeps it in a cache on this machine; the Refreshes after that ask only for the
+newest days.
 
 ![ccusage-watch: cost by model, three series chosen in the legend, with a tooltip (demo data)](images/chart-legend-dark.png)
 
@@ -14,6 +16,11 @@ All images in this README are drawn from invented demo data (hosts `pc-1` to `pc
   of them: on this machine directly, on any other host in a short-lived Orca terminal
   that is always closed again. Every host loads on its own, within its own time limit, and shows up
   as soon as it is in.
+- Keeps a **history cache** per host (see [History cache](#history-cache)): **Refresh** reads only
+  the newest days with ccusage's `--since` and merges them into what it kept; **Reload all history**
+  (in the caret menu next to Refresh) calls everything again, after a confirmation. The cache
+  rebuilds itself when ccusage or the host's Config changes. Each host's row says when it was last
+  synced, how far the cache reaches and which ccusage made it.
 - Shows totals (input, output, cache write and cache read tokens, cost, sessions, top model), a
   per-host table when more than one host has data, one bar chart and a table per day, week (from
   Monday) or calendar month.
@@ -88,13 +95,14 @@ servers through Orca terminals. It works on macOS and Linux.
 
 ## How to use
 
-1. Press **Refresh**. Every host loads in parallel and on its own: a host that answers is shown at
+1. Press **Refresh**. The first time it calls ccusage for everything; after that only for the newest
+   days (see [History cache](#history-cache)). Every host loads in parallel and on its own: a host that answers is shown at
    once, while a slow one says how long it has run against its limit (`loading… 12 s of 180 s`). A
    server that cannot be reached fails on its own and holds nothing up. The button shows a spinner and
    is disabled until all are done. Pressing it again, or from another panel, joins the running
    refresh. **Cancel** next to it stops the hosts still loading (their terminals are closed) and
    keeps the ones already in. Refresh always loads every host; the Hosts filter only changes what is
-   shown.
+   shown. The caret next to Refresh opens **Reload all history** and **Clear cache**.
 2. Pick the **Hosts** to show, a **Range** and a view (Daily, Weekly, Monthly, Sessions). These only
    change the view; they run nothing, and they are kept for next time.
 3. Above the chart, pick **Show** (Cost or Tokens), **Group by** (Machine, Harness or Model) and
@@ -104,8 +112,10 @@ servers through Orca terminals. It works on macOS and Linux.
    servers in the list (or **All servers**) and press **Config**. Saved values are used from the
    next Refresh.
 
-A failed refresh shows **Retry**. Results stay in the worker's memory until they are taken by the
-panel, and are dropped two minutes after the refresh ends or when the plugin stops.
+A failed refresh shows **Retry**. A host that failed, timed out or was cancelled keeps the cache it
+had, and its old numbers stay on screen with a line that says so. Results stay in the worker's
+memory until they are taken by the panel, and are dropped two minutes after the refresh ends or
+when the plugin stops; the history cache is what stays.
 
 ### Range
 
@@ -205,6 +215,107 @@ price list on the internet (ccusage does this, not the plugin). Tick **Offline**
 Refresh, cannot change while a refresh or update runs, and is kept in the plugin's own storage with
 the chart switches. If that storage cannot be read, Offline is off, Show is Cost and Group by is
 Machine.
+
+## History cache
+
+Reading a long history with ccusage takes time on every Refresh, however little changed. The plugin
+therefore keeps what ccusage reported for each host, on the machine that runs Orca, and asks only
+for what is new.
+
+![Refresh with its caret menu, and what each host row says about the cache (demo data)](images/cache-menu-dark.png)
+
+**How a Refresh works**
+
+1. **First load** (no cache for the host): the same full call as before. The result is shown and
+   kept.
+2. **Every Refresh after that**: `ccusage daily --json --sections daily,session --by-agent --since
+   <day>`. `<day>` is the day the cache was last fetched, minus a day for time zones, minus 3 days of
+   overlap, so a day that was still changing is read again. Every day from `<day>` on **replaces**
+   what the cache had for it (a day that is no longer there is dropped); the days before it stay as
+   they were. A Config "Only load since" later than that day wins; an older one changes nothing.
+3. **Reload all history** (caret menu): a full call that rebuilds that host's cache. It asks first,
+   because it can be slow. Use it after importing or syncing another history, or after a ccusage
+   price update.
+
+**What `--since` does** (ccusage 20.0.49 and 20.1.3; probed on a development machine, numbers only)
+
+- `--since` takes `YYYY-MM-DD` or `YYYYMMDD` and is **inclusive**: the day itself is returned.
+  Days are grouped in ccusage's time zone (`--timezone`, else the host's own), which is why the cache
+  starts a day early and why a Config time zone change rebuilds the cache.
+- The daily rows it returns are exactly the rows a full call gives for those days.
+- A **session** is returned when it has any activity from that day on, but its tokens and cost count
+  only the activity from that day on; its last activity is the whole session's. So a session that
+  began before the cut comes back partial. The merge handles this per session: a session not in the
+  cache is taken as it is; one whose last activity did not change keeps its cached row; one whose
+  cached last activity is more than two days before the cut gets the new figures **added**
+  (exact); and a session that was active both inside the overlap and again since the last load
+  cannot be put together, because the part before the cut is not known. Its figures keep the larger
+  of the cached and the new value, which is a **lower bound**, and it is shown with **≥**. The
+  daily, weekly and monthly figures never depend on sessions and are exact. Reload all history
+  makes every session exact again.
+
+**What an incremental Refresh does not see: by design.** It does not read days older than the
+overlap. History that was added there afterwards (an import, another machine's history synced into
+the folders ccusage reads) appears only after **Reload all history**, and the page says so. A
+session event that arrives late for a day inside the overlap is not added to a session whose last
+activity it does not change; the day is right, and the session is corrected by the next full load.
+
+**Rebuilds that happen by themselves** (a full call, with a line on the host's row such as "Cache
+rebuilt: ccusage was updated"): the cache is missing, unreadable, from another schema version or
+dated in the future; the host's ccusage version differs from the one that made the cache; the host's
+Config or the Offline switch changed anything that changes what ccusage reads (ccusage command,
+project folder, left-out agents, data folders, `--timezone`, `--since`, `--until`, `--mode`,
+`--config`); the last full load is more than 30 days old (so price updates and history synced since
+reach the page at least monthly). Sort order, thread count, the telemetry ping and the log level do
+not rebuild it. The version is compared on the host, in the same call: a host whose ccusage was
+updated gets the full call at once, not a wrong incremental one.
+
+**Cost stays ccusage's own number.** Nothing is repriced or estimated. A cached day is the day as
+ccusage reported it when it was loaded; a later ccusage price update reaches older days only after
+**Reload all history**, and the page says so.
+
+**What is never merged.** An incremental answer is checked before it is used: every day is a real
+date inside the requested range (and not in the future), every figure is a plain non-negative
+number, a day appears once, the totals add up to the days, and every session was active in the
+range. An answer that fails, or one that came from a call that skipped a locked agent, is not merged:
+the cache stays as it was, the page shows it with a line that says why, and the note points at
+Reload all history. A failed, timed-out or cancelled call, and a failed Reload all history, leave the
+cache untouched too. A full load that skipped an agent is shown but not cached.
+
+![A host that did not answer keeps its old numbers, labelled (demo data)](images/cache-failed-dark.png)
+
+**What is kept, and where.** In the plugin's own storage (`storage:own`) on the machine that runs
+Orca, one value per host, compressed and checksummed, replaced whole on each write. Only what the
+page already shows: per day the token kinds, cost, models, agents and the per-agent and per-model
+figures; per session its id, project folder name as ccusage prints it (what the Sessions table
+shows today), agents, models, tokens, cost and last activity; and the ccusage version, a hash of
+the Config, the times of the last load and of the last full load. No prompt, no chat text, no
+token or key. Nothing is kept on the remote hosts or in the repository, and nothing new is sent
+anywhere. Orca's plugin storage is a JSON store that Orca manages; its files are private to your
+user on the machine it ran on (modes were read there, not set by the plugin).
+
+**Size.** About 280 kB per host for 191 days and 3,196 sessions (about 900 kB before compression).
+At most 1,830 days and 20,000 sessions per host are kept, the newest first; a host with more loses its
+oldest rows from the cache. A stored value over 24 MB is not written, and a value that unpacks to
+more than 96 MB or fails its checks is dropped, not read.
+
+**Reading it back is strict.** Everything read from storage is untrusted: the checksum, the schema
+version, the host key, every field's type and range, names that would reach an object's prototype,
+duplicate days and sessions, and the size are checked, and the record is rebuilt field by field.
+A record that fails any check is dropped whole and the next Refresh calls everything; it is never
+repaired. Nothing from it is run or rendered as HTML.
+
+**Clear cache** (caret menu, or per host in **Config**) deletes it; the next Refresh calls
+everything again. The Config area lists, per host, the size, the days and sessions, how far it reaches and
+when it was last synced and last fully loaded, never the data.
+
+![Config: the Cache card lists each host and clears it (demo data)](images/cache-config-dark.png)
+
+**Speed.** Measured on one machine with ccusage 20.1.3 (191 days, 3,196 sessions; see the numbers
+below): with Offline ticked a Refresh took about 1.3 s against 2.6 s for a full call; with Offline
+off (the default) ccusage downloads its price list on every call, and that download, not the
+history, decided the time, so the two were about equal. For a speed-up that holds, tick **Offline**.
+The gain grows with the length of the history, which was short here.
 
 ## Config
 
@@ -439,8 +550,8 @@ Refresh itself still never asks npm: it uses the version the last Check stored.
   your user account's access to that machine. It needs this to run `orca` and ccusage.
 - **storage:own**: stores the per-host Config, the view settings (Offline, Keep ccusage latest,
   Show, Group by, Model names, legend, ranges, host filter), the version the last Check returned, the
-  Keep ccusage latest consent and the time of each host's last attempt, in the plugin's own storage
-  folder.
+  Keep ccusage latest consent and the time of each host's last attempt, and the per-host
+  [history cache](#history-cache), in the plugin's own storage folder.
 
 ## What runs on each host
 
@@ -449,6 +560,12 @@ On **this machine** (Refresh):
 ```sh
 ccusage daily --json --sections daily,session --by-agent            # Offline off (default)
 ccusage daily --json --sections daily,session --by-agent --offline  # Offline ticked
+```
+
+and, on a Refresh after the first (the cache holds a host and its ccusage is the version that made it):
+
+```sh
+ccusage daily --json --sections daily,session --by-agent --since 2026-12-08    # the days from there on
 ```
 
 plus the flags and variables Config adds (none at the defaults), and, only on the **Check for
@@ -555,7 +672,8 @@ Only what ccusage itself reads (the agents' local session logs and databases), a
 output: per day the four token counts, cost, models and agents, with per-agent and per-model figures;
 per session its id, project folder, agents, models, tokens, cost and last activity. Everything
 ccusage prints is treated as untrusted text and is never rendered as HTML. Nothing is written to disk
-except the Config and view settings, and what npm installs on a host after you confirm an Install or Update (or consent to Keep ccusage latest).
+except the Config and view settings, the [history cache](#history-cache) (the same figures, in the plugin's own storage on the
+machine that runs Orca), and what npm installs on a host after you confirm an Install or Update (or consent to Keep ccusage latest).
 
 The plugin itself makes no network request and sends nothing anywhere: it has no HTTP code. Three
 things reach the network, each started by something you did:
@@ -571,7 +689,7 @@ The plugin never starts `npx`, and never runs an install on its own on a host yo
 
 ## Limits
 
-- At most 20,000 sessions per host are kept (the newest).
+- At most 20,000 sessions and 1,830 days per host are kept in the cache (the newest).
 - A host gets 3 minutes per Refresh, counted from its first orca call and covering every step
   (listing its workspaces, opening the terminal, ccusage, a retry after a locked database). After
   that its terminal is closed and the row says "did not answer in time (180 s)". Each orca call gets
@@ -619,7 +737,7 @@ file if you no longer want it.
 ## Development
 
 ```sh
-npm test                    # unit, worker (fake orca, fake ccusage, fake npm, fake host) and page tests
+npm test                    # unit, cache (a fake ccusage that replays invented history and honours --since), worker (fake orca, fake ccusage, fake npm, fake host) and page tests
 node scripts/build.js       # inlines ui/ into plugin/panel.html and plugin/board.html
 node scripts/shots.js       # demo images into images/, light and dark (--out <dir> writes elsewhere, --only <name> one)
 orca plugin validate .

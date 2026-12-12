@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **History cache and incremental Refresh.** The first Refresh of a host calls ccusage for everything and keeps the result in the plugin's own storage; every Refresh after that asks only for the newest days with `--since` (last load minus a day for time zones minus 3 days of overlap) and merges them in. Days from there on are replaced; sessions are merged by id, and a session that cannot be put together exactly is shown as a lower bound (**≥**) until the next full load. An answer is checked before it is merged and is dropped, with a note, if it is not valid; a failed, cancelled or timed-out call leaves the cache untouched.
+- **Reload all history** (caret menu next to Refresh, with a confirmation) and **Clear cache** (that menu and Config). The cache also rebuilds itself, with a note on the host's row, when it is missing, unreadable, from another schema, older than 30 days since its last full load, or when ccusage's version or the host's Config changes.
+- Every host row shows when it was last synced, how far the cache reaches and which ccusage made it; Config has a Cache card with size, days and sessions per host. Costs stay ccusage's own: a price update reaches old days after Reload all history. Days older than the overlap that are imported later also appear after Reload all history.
+
 ## 1.4.0 (2026-12-11)
 
 - **Check for updates.** One button asks npm once, on the machine the Orca app runs on, for the latest ccusage version (`npm view ccusage version`; only a plain x.y.z is accepted). Hosts do not need network access for it: each one only answers `ccusage --version`. The Updates panel lists installed, latest and status per host, and **Update all outdated** installs that exact version on the outdated hosts after one confirmation that shows the commands. Refresh itself never calls npm.

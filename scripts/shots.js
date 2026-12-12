@@ -224,6 +224,9 @@ export const SHOTS = [
   { name: 'harnesses', size: [1280, 1500], checked: true, steps: [...REFRESH, { tick: 'pc-2' }, { btn: 'Config', wait: 500 }] },
   { name: 'harnesses-unsupported', size: [1280, 1500], checked: true, steps: [...REFRESH, { tick: 'pc-3' }, { btn: 'Config', wait: 500 }] },
   { name: 'models-merged', size: [1280, 1500], checked: true, ...MODEL, steps: [...REFRESH, { tab: 'Weekly' }, { hover: 9 }] },
+  { name: 'cache-menu', size: [1280, 900], cache: 'incremental', steps: [...REFRESH, { click: '.split .caret', wait: 200 }] },
+  { name: 'cache-failed', size: [1280, 900], cache: 'failed', steps: REFRESH },
+  { name: 'cache-config', size: [1280, 1100], cache: 'incremental', steps: [...REFRESH, { btn: 'Config', wait: 400 }] },
   { name: 'models-raw', size: [1280, 1500], checked: true, settings: { by: 'model', modelNames: 'raw' }, steps: [...REFRESH, { tab: 'Weekly' }, { hover: 9 }] },
 ];
 
