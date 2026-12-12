@@ -136,8 +136,8 @@ function standIn(data, shot) {
     if (name === 'take') {
       const report = data.reports[input.host];
       // shot.approx: two sessions of this machine ran across the start of the last Refresh's days.
-      const marked = shot.approx && input.host === 'local:local'
-        ? { ...report, sessions: report.sessions.map((row, i) => (i === 1 || i === 4 ? { ...row, approx: true } : row)) } : report;
+      const marked = shot.approx && (shot.approx === 'every-host' || input.host === 'local:local')
+        ? { ...report, sessions: report.sessions.map((row, i) => (i === (shot.approx === 'every-host' ? 0 : 1) || i === (shot.approx === 'every-host' ? 2 : 4) ? { ...row, approx: true } : row)) } : report;
       return { part: 0, parts: 1, text: JSON.stringify(marked) };
     }
     if (name === 'cancel') return view(job.kind, [], false);
