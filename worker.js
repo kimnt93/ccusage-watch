@@ -12,12 +12,16 @@ let service = null;
 const storeOf = (orca) => ({
   get: async (key) => (await orca.host.call('storage.get', { key }))?.value ?? null,
   set: async (key, value) => { await orca.host.call('storage.set', { key, value }); },
+  delete: async (key) => { await orca.host.call('storage.delete', { key }); },
+  keys: async () => (await orca.host.call('storage.keys', {}))?.keys ?? [],
 });
 
 export default function activate(orca) {
   const get = () => (service ??= createService({ storage: storeOf(orca) }));
   const handle = (name, fn) => orca.panels.handle(name, (input = {}) => fn(input ?? {}));
-  handle('refresh', ({ host }) => get().refresh({ host: String(host ?? 'all') }));
+  handle('refresh', ({ host, mode }) => get().refresh({ host: String(host ?? 'all'), mode: mode === 'full' ? 'full' : 'incremental' }));
+  handle('cache.info', () => get().cacheInfo());
+  handle('cache.clear', ({ host }) => get().cacheClear({ host: String(host ?? 'all') }));
   handle('check', () => get().check());
   handle('status', () => service?.status() ?? { job: null, running: false });
   handle('cancel', () => service?.cancel() ?? { job: null, running: false });

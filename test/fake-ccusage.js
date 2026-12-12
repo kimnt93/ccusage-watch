@@ -1,9 +1,15 @@
 // Stands in for ccusage. FAKE_CCUSAGE: ok | locked (older ccusage: Antigravity fails the run until
 // it is skipped) | warn (newer ccusage: one locked file skipped with a warning) | hang | evil.
 // FAKE_CCUSAGE_VERSION is what --version prints; FAKE_PLACEHOLDER=1 names two models model_placeholder_* as ccusage 20.0.49 did.
+// FAKE_WORLD is a JSON file of invented history; the fake then answers like ccusage does for --since and
+// --until (test/replay.js). FAKE_TWEAK damages the answer to a --since call: outofrange (a day before the
+// start), malformed (a day that is not a date), badtotals, negative, twice (a day listed twice), future.
+// FAKE_CCUSAGE=fail exits with an error.
 // FAKE_LOG records each call and the skip variables it saw.
 import { appendFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { ccusageOutput } from './fixtures.js';
+import { render } from './replay.js';
 
 const mode = process.env.FAKE_CCUSAGE || 'ok';
 if (process.argv[2] === '--version') {
@@ -16,7 +22,25 @@ if (process.env.FAKE_LOG) {
     tool: 'ccusage', argv: process.argv.slice(2), skipped, mode: process.env.CCUSAGE_MODE ?? null,
   })}\n`);
 }
-if (mode === 'hang') {
+const flag = (name) => {
+  const at = process.argv.indexOf(name);
+  return at < 0 ? '' : process.argv[at + 1];
+};
+if (mode === 'fail') {
+  process.stderr.write('Error: simulated failure\n');
+  process.exitCode = 1;
+} else if (process.env.FAKE_WORLD && mode !== 'hang') {
+  const since = flag('--since');
+  const out = render(JSON.parse(readFileSync(process.env.FAKE_WORLD, 'utf8')), { since, until: flag('--until') });
+  const tweak = since ? process.env.FAKE_TWEAK : '';
+  if (tweak === 'outofrange') out.daily.unshift({ ...out.daily[0], period: '2020-01-01' });
+  if (tweak === 'malformed') out.daily[0].period = '2026-13-45';
+  if (tweak === 'badtotals') out.totals.totalCost += 5;
+  if (tweak === 'negative') out.daily[0].totalCost = -1;
+  if (tweak === 'twice') out.daily.push({ ...out.daily[0] });
+  if (tweak === 'future') out.daily.push({ ...out.daily[0], period: '2099-01-01' });
+  process.stdout.write(JSON.stringify(out));
+} else if (mode === 'hang') {
   setInterval(() => {}, 1_000);
 } else if (mode === 'locked' && !skipped) {
   process.stderr.write("Error: CliError(\"Failed to inspect Antigravity database '/home/demo/.gemini/antigravity-cli/conversations/x.db': database is locked (code 5)\")\n");
