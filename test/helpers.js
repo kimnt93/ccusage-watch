@@ -46,8 +46,10 @@ export async function worker(t, env = {}, tools = ['ccusage', 'npm', 'node']) {
   const module = await import(`../worker.js?${Math.random()}`);
   const handlers = {};
   const stored = new Map();
-  const storage = { call: async (method, { key, value }) => {
+  const storage = { call: async (method, { key, value } = {}) => {
     if (method === 'storage.set') stored.set(key, structuredClone(value));
+    if (method === 'storage.delete') stored.delete(key);
+    if (method === 'storage.keys') return { keys: [...stored.keys()] };
     return method === 'storage.get' ? { value: stored.get(key) } : {};
   } };
   module.default({ panels: { handle: (name, handler) => { handlers[name] = handler; } }, host: storage });

@@ -41,6 +41,7 @@ function run(command) {
         PATH: setting('FAKE_HOST_PATH'), HOME: setting('FAKE_HOME'), FAKE_LOG: log ?? '', FAKE_NPM: setting('FAKE_NPM'),
         FAKE_NPM_BIN: setting('FAKE_NPM_BIN'), FAKE_NPM_PREFIX: setting('FAKE_NPM_PREFIX'), FAKE_CCUSAGE: setting('FAKE_CCUSAGE'),
         FAKE_CCUSAGE_VERSION: setting('FAKE_CCUSAGE_VERSION'), FAKE_PLACEHOLDER: setting('FAKE_PLACEHOLDER'),
+        FAKE_WORLD: setting('FAKE_WORLD'), FAKE_TWEAK: setting('FAKE_TWEAK'),
       },
       encoding: 'utf8',
     });
@@ -61,8 +62,14 @@ switch (words) {
     break;
   // FAKE_ENVIRONMENTS: the saved Orca servers; FAKE_SELF: this Orca's runtime id; FAKE_MACHINE:
   // this machine's name.
+  // FAKE_LIST_FAIL=1 makes the list fail. Both can be changed between steps through FAKE_BY_ENV_FILE
+  // (its "local" entry, since this call names no server).
   case 'environment list':
-    reply({ environments: process.env.FAKE_ENVIRONMENTS ? JSON.parse(process.env.FAKE_ENVIRONMENTS)
+    if (setting('FAKE_LIST_FAIL') === '1') {
+      process.stdout.write(JSON.stringify({ id: '1', ok: false, error: { code: 'runtime_unavailable', message: 'no runtime' } }));
+      break;
+    }
+    reply({ environments: setting('FAKE_ENVIRONMENTS') ? JSON.parse(setting('FAKE_ENVIRONMENTS'))
       : [{ id: 'env-farm', name: 'farm', runtimeId: 'rt-farm' }] });
     break;
   case 'status':

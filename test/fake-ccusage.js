@@ -32,6 +32,7 @@ if (mode === 'fail') {
 } else if (process.env.FAKE_WORLD && mode !== 'hang') {
   const since = flag('--since');
   const out = render(JSON.parse(readFileSync(process.env.FAKE_WORLD, 'utf8')), { since, until: flag('--until') });
+  if (mode === 'warn') process.stderr.write("WARN  Skipping unreadable Antigravity database '/home/demo/x.db': Failed to inspect Antigravity database: database is locked (code 5)\n");
   const tweak = since ? process.env.FAKE_TWEAK : '';
   if (tweak === 'outofrange') out.daily.unshift({ ...out.daily[0], period: '2020-01-01' });
   if (tweak === 'malformed') out.daily[0].period = '2026-13-45';
