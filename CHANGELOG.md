@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-13)
 
-- **History cache and incremental Refresh.** The first Refresh of a host calls ccusage for everything and keeps the result in the plugin's own storage; every Refresh after that asks only for the newest days with `--since` (last load minus a day for time zones minus 3 days of overlap) and merges them in. Days from there on are replaced; sessions are merged by id, and a session that cannot be put together exactly is shown as a lower bound (**≥**) until the next full load. An answer is checked before it is merged and is dropped, with a note, if it is not valid; a failed, cancelled or timed-out call leaves the cache untouched.
-- **Reload all history** (caret menu next to Refresh, with a confirmation) and **Clear cache** (that menu and Config). The cache also rebuilds itself, with a note on the host's row, when it is missing, unreadable, from another schema, older than 30 days since its last full load, or when ccusage's version or the host's Config changes.
-- Every host row shows when it was last synced, how far the cache reaches and which ccusage made it; Config has a Cache card with size, days and sessions per host. Costs stay ccusage's own: a price update reaches old days after Reload all history. Days older than the overlap that are imported later also appear after Reload all history.
+- **Incremental loads.** The first Refresh of a host calls ccusage for everything. Every Refresh after that asks only for the newest days with `--since` (the day of the last load, minus a day for time zones, minus 3 days of overlap) and merges them into what the plugin kept: days from there on are replaced, sessions are merged by id.
+- **Local history cache**, per host, kept in the plugin's own storage on the machine that runs Orca. It holds aggregates only (token counts, cost, models, agents, session ids, project folder names, last activity), no prompts or chat text, and nothing is kept on the remote hosts. At most 1,830 days and 20,000 sessions per host are kept, the newest first. An incremental answer is checked before it is merged; one that fails is not used and the old cache stays, with a note. A failed, cancelled or timed-out call leaves the cache untouched.
+- **Split Refresh.** Refresh keeps its place; a caret next to it opens **Reload all history** (asks first, because it can be slow) and **Clear cache**. Config has a Cache card with the size, days, sessions and dates per host.
+- **Per-host line** under each host: "last synced <time> · cached through <date> · ccusage <version>", plus a note when the cache rebuilt itself or the host kept its old cache.
+- **Automatic full reload** when the host's ccusage version changes, when the host's Config changes in a way that changes what ccusage reads, when the cache is missing, unreadable or from another schema, or when the last full load is more than 30 days old. The host's row says why ("Cache rebuilt: ccusage was updated").
+- **Sessions that span the cut** (active both inside the overlap and again since the last load) cannot be put together exactly; they are shown as a lower bound (**≥**) in the Sessions view until Reload all history. Days, weeks and months are always exact.
+- **Old days change only after Reload all history.** Cost stays ccusage's own number, so a ccusage price update, history imported or synced into a folder ccusage reads, and logs that were deleted reach days older than the overlap only after Reload all history (or the monthly automatic full reload).
+- **Offline tip.** On one development machine (191 days, 3,196 sessions), an incremental Refresh was 2.0 to 2.6 times faster than a full one with Offline ticked (about 2.6 s to 1.3 s through the plugin). With Offline off, ccusage fetches its price list on every call and the gain depends on that fetch: 1.6 to 1.9 times when it answered fast, no clear gain when it was slow. The gain should grow with longer histories; it was not measured on remote hosts.
+- The plain call a host runs is unchanged from 1.4.0; the incremental call adds only `--since <day>` and a `--version` check in the same terminal.
 
 ## 1.4.0 (2026-12-11)
 

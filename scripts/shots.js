@@ -228,7 +228,7 @@ export const SHOTS = [
   { name: 'cache-failed', size: [1280, 900], cache: 'failed', steps: REFRESH },
   { name: 'cache-config', size: [1280, 1100], cache: 'incremental', steps: [...REFRESH, { btn: 'Config', wait: 400 }] },
   { name: 'models-raw', size: [1280, 1500], checked: true, settings: { by: 'model', modelNames: 'raw' }, steps: [...REFRESH, { tab: 'Weekly' }, { hover: 9 }] },
-];
+].map((shot) => ({ cache: 'incremental', ...shot }));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const given = process.argv.indexOf('--out');
