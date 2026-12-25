@@ -1,0 +1,39 @@
+{
+  "covered": ["lib/remote.js", "lib/history.js"],
+  "compile": [["node", "--check", "lib/remote.js"], ["node", "--check", "lib/history.js"]],
+  "tests": [{
+    "command": ["node", "--test", "--test-reporter=tap", "test/rules-load.test.js", "test/rules-cache.test.js"],
+    "results": "tap",
+    "files": ["test/rules-load.test.js", "test/rules-cache.test.js"],
+    "timeout": 900
+  }],
+  "rules": [
+    {"id": "LOAD-R1", "rule": "A cancelled wait ends as cancelled, whatever else is true.", "source": "decided in this change", "allowed": "cancelled after 2,000 s with a limit of 1,800 s: cancelled", "refused": "the same wait: reported as too long", "tests": ["LOAD-R1 a cancelled wait always ends as cancelled"]},
+    {"id": "LOAD-R2", "rule": "No wait goes on at or past the limit, and only a host that has started ends there as too long.", "source": "README, Limits", "allowed": "started, 1,799,999 ms of 1,800,000: waits", "refused": "started, 1,800,000 ms of 1,800,000: waits", "tests": ["LOAD-R2 no wait goes on at or past the limit, and only a started one ends there as too long"]},
+    {"id": "LOAD-R3", "rule": "A host that has not started by the start limit is given up; one that has started never is for that reason.", "source": "README, Limits", "allowed": "started, 220 s, start limit 180 s: waits", "refused": "not started, 180 s, start limit 180 s: waits", "tests": ["LOAD-R3 a host that has not started by the start limit is given up; one that has started never is"]},
+    {"id": "LOAD-R4", "rule": "Failed reads are borne until the grace is used up, then the wait ends as lost.", "source": "README, Limits", "allowed": "no read for 119,999 ms, grace 120,000: waits", "refused": "no read for 120,000 ms, grace 120,000: waits", "tests": ["LOAD-R4 failed reads are borne until the grace is used up, then the wait ends as lost"]},
+    {"id": "LOAD-R5", "rule": "Nothing else ends a wait.", "source": "decided in this change", "allowed": "0 ms, not started, not cancelled: waits", "refused": "the same wait: ends", "tests": ["LOAD-R5 nothing else ends a wait"]},
+    {"id": "CACHE-R1", "rule": "After a write that was cut off at any step, a host has its old cache or its new one, whole.", "source": "README, History cache", "allowed": "9,000 rows over 5,500, cut off after 2 steps: the 5,500 are read", "refused": "the same: nothing is read", "tests": ["CACHE-R1 after a write that was cut off at any step a host has its old cache or its new one, whole"]},
+    {"id": "CACHE-R2", "rule": "No stored value is over the 262,144 bytes that Orca takes.", "source": "README, History cache", "allowed": "a part of 240,000 characters", "refused": "one value of 700,000 characters", "tests": ["CACHE-R2 no stored value is over what Orca takes, whatever the size of the history"]},
+    {"id": "CACHE-R3", "rule": "The next write leaves only its own parts, also after one that was cut off, and Clear leaves none.", "source": "decided in this change", "allowed": "3 parts replaced by 2: 1 entry and 2 parts are stored", "refused": "the same: 5 parts are stored", "tests": ["CACHE-R3 the next write leaves only its own parts, also after one that was cut off; Clear leaves none"]},
+    {"id": "CACHE-R4", "rule": "A part that is missing, changed or of another write is never read as a cache.", "source": "README, Reading it back is strict", "allowed": "all parts as written: read", "refused": "one character of one part changed: read", "tests": ["CACHE-R4 a part that is missing, changed or of another write is never read as a cache"]},
+    {"id": "CACHE-R5", "rule": "A cache that is too large loses its oldest sessions and never a day, and fits twice into the 5 MiB of the plugin.", "source": "README, Size", "allowed": "20,000 long sessions: the newest are kept, and every day", "refused": "the same: a newer session is dropped before an older one", "tests": ["CACHE-R5 a cache too large to keep twice loses its oldest sessions, and never a day"]},
+    {"id": "CACHE-R6", "rule": "A read while a write runs gives the old cache or the new one.", "source": "decided in this change", "allowed": "one write between two calls of a read: old or new", "refused": "the same: the cache is called unreadable", "tests": ["CACHE-R6 a read while a write runs gives the old cache or the new one, never \"unreadable\""]}
+  ],
+  "faults": [
+    {"id": "late-cancel", "file": "lib/remote.js", "find": "if (cancelled) return 'cancelled';", "replace": "if (cancelled && elapsed < limitMs) return 'cancelled';", "noticed_by": ["LOAD-R1"]},
+    {"id": "limit-one-later", "file": "lib/remote.js", "find": "if (elapsed >= (started", "replace": "if (elapsed > (started", "noticed_by": ["LOAD-R2"]},
+    {"id": "no-start-limit", "file": "lib/remote.js", "find": "(started ? limitMs : Math.min(limitMs, startMs))", "replace": "limitMs", "noticed_by": ["LOAD-R3"]},
+    {"id": "grace-one-later", "file": "lib/remote.js", "find": "quiet >= graceMs", "replace": "quiet > graceMs", "noticed_by": ["LOAD-R4"]},
+    {"id": "ends-while-reads-work", "file": "lib/remote.js", "find": "quiet > 0 && quiet >= graceMs", "replace": "quiet >= graceMs", "noticed_by": ["LOAD-R5"]},
+    {"id": "writes-over-the-old-parts", "file": "lib/history.js", "find": "SETS.find((name) => name !== used)", "replace": "SETS[0]", "noticed_by": ["CACHE-R1"]},
+    {"id": "part-too-large", "file": "lib/history.js", "find": "PART_CHARS = 240_000", "replace": "PART_CHARS = 270_000", "noticed_by": ["CACHE-R2"]},
+    {"id": "old-parts-stay", "file": "lib/history.js", "find": "      await sweep(host, (key) => key.startsWith(`part.${set}.`)).catch(() => {});\n", "replace": "", "noticed_by": ["CACHE-R3"]},
+    {"id": "part-count-unchecked", "file": "lib/history.js", "find": "!Number.isInteger(parts) || ", "replace": "", "noticed_by": ["CACHE-R4"]},
+    {"id": "newest-dropped", "file": "lib/history.js", "find": "next.sessions.slice(0, Math.floor(next.sessions.length * 0.8))", "replace": "next.sessions.slice(Math.ceil(next.sessions.length * 0.2))", "noticed_by": ["CACHE-R5"]},
+    {"id": "no-second-read", "file": "lib/history.js", "find": "tries === 3", "replace": "tries === 1", "noticed_by": ["CACHE-R6"]}
+  ],
+  "assumptions": [
+    {"text": "Orca takes 262,144 bytes in one value and 5,242,880 in all, read in the installed Orca 1.4.321", "guard": {"none": "Orca publishes no contract for it; a refused write is shown on the host's row"}}
+  ]
+}

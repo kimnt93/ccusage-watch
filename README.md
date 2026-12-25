@@ -781,6 +781,7 @@ Install and Update go to a fake orca. Tests never run `npm install` or `npx` out
 The time limits are in `lib/limits.js`. The tests cut them short, with a fake ccusage that takes longer than
 the old limit at the same scale, so none waits for minutes. `test/rules-*.test.js`
 check the rules of how a load ends and of the stored cache over many cases (`LOGIC_CASES` sets how many).
+`logic.json` lists those rules, with a planted fault for each.
 
 Tests never touch a real host: Install and Update are tested against a fake orca that runs the host
 scripts with bash in a temporary home, with a fake npm and a fake ccusage. The fake npm can have a
