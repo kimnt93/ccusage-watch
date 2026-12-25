@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (2026-12-25)
 
 - **A slow host now loads instead of timing out.** A computer with a very large history could need more than the 180 s a load had, so it failed on every Refresh and never got a cache. A load, full or incremental, now has 30 minutes per host. ccusage's `--since` skips old files but reads every recently changed one in full, so an incremental Refresh has the same limit.
 - **A host that does not answer is still given up early**: 20 s per orca call and 3 minutes for a server's terminal to start. Check for updates (60 s) and Install and Update (10 minutes) keep their limits.
