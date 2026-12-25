@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A slow host now loads instead of timing out.** A computer with a very large history could need more than the 180 s a load had, so it failed on every Refresh and never got a cache. A load, full or incremental, now has 30 minutes per host. ccusage's `--since` skips old files but reads every recently changed one in full, so an incremental Refresh has the same limit.
+- **A host that does not answer is still given up early**: 20 s per orca call and 3 minutes for a server's terminal to start. Check for updates (60 s) and Install and Update (10 minutes) keep their limits.
+- **ccusage runs at low CPU priority** (`nice -n 10`) during a load, on this machine and on servers, and plainly where there is no `nice`.
+- **Loads that reach the limit say so**: "ccusage was still running on <host> after 30 min, the longest a load may take, so it was stopped". The old cache and numbers stay.
+- **Large histories are cached.** Orca takes at most 256 KiB in one stored value, so a larger cache was refused and every Refresh read everything again. It is now stored in parts. A host's cache is kept under about 1.5 MB; over that its oldest sessions are left out, never a day. If a load cannot be cached, the row says why.
+- **Long loads on the page**: a panel opened during a load shows it, with the time run and the limit in minutes; a few unanswered questions no longer end it on the page; and a load that ended because the plugin was restarted is no longer shown as loading for ever.
+- A server whose terminal cannot be read for a moment is read again for up to 2 minutes, and closing a terminal is tried three times.
+- While something runs, the plugin makes one small call to its own storage each minute, so Orca does not stop it as idle when the panel is closed.
+
 ## 1.5.0 (2026-12-13)
 
 - **Incremental loads.** The first Refresh of a host calls ccusage for everything. Every Refresh after that asks only for the newest days with `--since` (the day of the last load, minus a day for time zones, minus 3 days of overlap) and merges them into what the plugin kept: days from there on are replaced, sessions are merged by id.

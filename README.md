@@ -97,10 +97,12 @@ servers through Orca terminals. It works on macOS and Linux.
 
 1. Press **Refresh**. The first time it calls ccusage for everything; after that only for the newest
    days (see [History cache](#history-cache)). Every host loads in parallel and on its own: a host that answers is shown at
-   once, while a slow one says how long it has run against its limit (`loading… 12 s of 180 s`). A
+   once, while a slow one says how long it has run against its limit (`loading… 12 s of 30 min`; a
+   computer with a very large history can need many minutes, see [Limits](#limits)). A
    server that cannot be reached fails on its own and holds nothing up. The button shows a spinner and
-   is disabled until all are done. Pressing it again, or from another panel, joins the running
-   refresh. **Cancel** next to it stops the hosts still loading (their terminals are closed) and
+   is disabled until all are done. You can close the panel meanwhile: the load goes on, and a panel
+   opened during it shows it. Pressing Refresh again, or from another panel, joins the running
+   refresh; no host is loaded twice at once. **Cancel** next to it stops the hosts still loading (their terminals are closed) and
    keeps the ones already in. Refresh always loads every host; the Hosts filter only changes what is
    shown. The caret next to Refresh opens **Reload all history** and **Clear cache**.
 2. Pick the **Hosts** to show, a **Range** and a view (Daily, Weekly, Monthly, Sessions). These only
@@ -242,6 +244,12 @@ for what is new.
 - `--since` takes `YYYY-MM-DD` or `YYYYMMDD` and is **inclusive**: the day itself is returned.
   Days are grouped in ccusage's time zone (`--timezone`, else the host's own), which is why the cache
   starts a day early and why a Config time zone change rebuilds the cache.
+- It is usually faster, **but it has no upper bound**: ccusage picks files by age, not rows. In its
+  [source](https://github.com/ccusage/ccusage/tree/v20.1.3/rust/adapters) it skips a Claude or Codex
+  log file that is older than the day, after looking at each file (for Claude also at the start and
+  the end of an old one), and reads every file that was changed since in full, whatever days it
+  holds. So on a computer with a very large history, or one whose files were just copied or synced, an
+  incremental Refresh can take as long as a full one, and it has the same limit.
 - The daily rows it returns are exactly the rows a full call gives for those days.
 - A **session** is returned when it has any activity from that day on, but its tokens and cost count
   only the activity from that day on; its last activity is the whole session's. So a session that
@@ -285,7 +293,9 @@ cache untouched too. A full load that skipped an agent is shown but not cached.
 ![A host that did not answer keeps its old numbers, labelled (demo data)](images/cache-failed-dark.png)
 
 **What is kept, and where.** In the plugin's own storage (`storage:own`) on the machine that runs
-Orca, one value per host, compressed and checksummed, replaced whole on each write. Only what the
+Orca, one entry per host, compressed and checksummed. A large one is cut into parts, since Orca takes at
+most 256 KiB in one value; the new parts are written beside the old ones and the entry is switched
+last, so a write that is cut off leaves the old cache. Only what the
 page already shows: per day the token kinds, cost, models, agents and the per-agent and per-model
 figures; per session its id, project folder name as ccusage prints it (what the Sessions table
 shows today), agents, models, tokens, cost and last activity; and the ccusage version, a hash of
@@ -296,8 +306,11 @@ user on the machine it ran on (modes were read there, not set by the plugin).
 
 **Size.** About 280 kB per host for 191 days and 3,196 sessions (about 900 kB before compression).
 At most 1,830 days and 20,000 sessions per host are kept, the newest first; a host with more loses its
-oldest rows from the cache. A stored value over 24 MB is not written, and a value that unpacks to
-more than 96 MB or fails its checks is dropped, not read.
+oldest rows from the cache. A host's cache is kept under about 1.5 MB (compressed): over that, its oldest
+sessions are left out of the cache, never a day. Orca gives a plugin 5 MiB for everything, so with several
+hosts of that size one may not fit; its row then says that the load could not be cached and why, and its next
+Refresh reads everything again. A value that unpacks to more than 96 MB or fails its checks is
+dropped, not read.
 
 **Reading it back is strict.** Everything read from storage is untrusted: the checksum, the schema
 version, the host key, every field's type and range, names that would reach an object's prototype,
@@ -568,6 +581,10 @@ and, on a Refresh after the first (the cache holds a host and its ccusage is the
 ccusage daily --json --sections daily,session --by-agent --since 2026-12-08    # the days from there on
 ```
 
+Each of these loads runs at low CPU priority, as `nice -n 10 ccusage …`, so other programs on the computer
+go first. `nice` turns into ccusage, so the exit code and the output are ccusage's own and Cancel ends
+ccusage itself. Without a `nice`, ccusage runs plainly.
+
 plus the flags and variables Config adds (none at the defaults), and, only on the **Check for
 updates** button, once:
 
@@ -618,7 +635,8 @@ if ! command -v "$cc" >/dev/null 2>&1; then echo CW_NO_CCUSAGE
   echo CW_EXIT_127
 else
   echo "CW_VERSION $("$cc" --version 2>&1 | head -n 1)"
-  { err=$( { "$cc" daily --json --sections daily,session --by-agent | gzip -c | base64 | tr -d '\n' | fold -w 2000 | pace >&3; } 2>&1 ); code=$?; } 3>&1
+  low=; nice -n 10 true >/dev/null 2>&1 && low='nice -n 10'
+  { err=$( { $low "$cc" daily --json --sections daily,session --by-agent | gzip -c | base64 | tr -d '\n' | fold -w 2000 | pace >&3; } 2>&1 ); code=$?; } 3>&1
   if [ -n "$err" ]; then printf '%s\n' "$err" | head -c 2000 | sed 's/^/CW_ERR /'; fi
   echo "CW_EXIT_$code"
 fi
@@ -690,12 +708,23 @@ The plugin never starts `npx`, and never runs an install on its own on a host yo
 ## Limits
 
 - At most 20,000 sessions and 1,830 days per host are kept in the cache (the newest).
-- A host gets 3 minutes per Refresh, counted from its first orca call and covering every step
-  (listing its workspaces, opening the terminal, ccusage, a retry after a locked database). After
-  that its terminal is closed and the row says "did not answer in time (180 s)". Each orca call gets
-  at most 20 s. The hosts run side by side, so a whole Refresh ends within about 3 minutes and 20 s
-  (the host list, then the slowest host), however many hosts there are; **Cancel** ends it sooner.
-- Install and Update get 10 minutes per server, since npm can be slow. Servers run side by side, so a batch ends within about 10 minutes (plus 3 for the load of an Install). **Cancel** stops the servers still working; closing the terminal of a running npm install ends it, which can leave that install half done.
+- **A load gets 30 minutes per host**, full or incremental, counted from its first orca call and
+  covering every step (listing its workspaces, opening the terminal, ccusage, a retry after a locked
+  database). A computer with a very large history was seen to need 220 s for 30 days; 30 minutes is
+  about eight times that, and still an end. After it ccusage is stopped (on a server by closing its
+  terminal), the row says "ccusage was still running on <host> after 30 min, the longest a load may take,
+  so it was stopped", and the cache and the numbers on screen stay as they were.
+- **A host that does not answer is given up much sooner**: each orca call gets at most 20 s, a server's
+  terminal must start the script within 3 minutes (the row says "did not answer in time (180 s)"), and a
+  server whose terminal cannot be read for 2 minutes in the middle of a load is given up too. On this
+  machine `ccusage --version` before the load gets 10 s.
+- The hosts run side by side, so a whole Refresh ends within about 30 minutes and 20 s (the host list,
+  then the slowest host), however many hosts there are; **Cancel** ends it sooner.
+- The page asks the worker every second while something runs. It gives up after five questions in a row
+  without an answer, and says so when the plugin was restarted and the load ended with it.
+- If Orca or the plugin quits in the middle of a load, or a server cannot be reached to close its terminal
+  (tried three times), ccusage on that server may run to its own end.
+- Install and Update get 10 minutes per server, since npm can be slow. Servers run side by side, so a batch ends within about 10 minutes (plus up to 30 for the load of an Install). **Cancel** stops the servers still working; closing the terminal of a running npm install ends it, which can leave that install half done.
 - Check for updates gives each host 60 s, and Keep ccusage latest 180 s for its unattended update.
 - The chart shows the latest 31 periods of the chosen range; the tables show all of them.
 - Remote output passes through terminal text, so a host needs `bash`, `base64`, `gzip`, `tr` and
@@ -720,7 +749,9 @@ processes) and `/proc/<pid>/status`, over three runs, with three listed hosts (t
 | During Refresh (15–81 s) | worker 0.1–0.2 s CPU; ccusage and orca children 46–88 s CPU | worker peak 71–72 MB; whole process tree peak 1.3–1.6 GB, almost all of it ccusage |
 | After Refresh (30 s) | 0.00 % | 71–72 MB while results are held, until they are dropped |
 
-The plugin sets no timer: nothing runs between refreshes.
+Nothing runs between refreshes. While a load, check, install or update runs, the plugin makes one small call to its
+own storage each minute, because Orca stops a plugin's worker that has had no call for 5 minutes, as
+happens when the panel is closed during a long load; that ends with the job.
 
 ## Uninstall
 
@@ -746,6 +777,10 @@ orca plugin validate .
 Tests never touch a real host or a real npm: the worker's `npm view` goes to a fake npm
 (`CCUSAGE_WATCH_NPM` points the worker at it; the tests set it, the plugin has no setting for it),
 Install and Update go to a fake orca. Tests never run `npm install` or `npx` outside it.
+
+The time limits are in `lib/limits.js`. The tests cut them short, with a fake ccusage that takes longer than
+the old limit at the same scale, so none waits for minutes. `test/rules-*.test.js`
+check the rules of how a load ends and of the stored cache over many cases (`LOGIC_CASES` sets how many).
 
 Tests never touch a real host: Install and Update are tested against a fake orca that runs the host
 scripts with bash in a temporary home, with a fake npm and a fake ccusage. The fake npm can have a
