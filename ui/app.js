@@ -2,7 +2,7 @@
 // on one server or on several ticked ones, after one confirmation), and keeps usage in this page's
 // memory only. Opening it reads the stored switches (Offline, metric, group
 // by); opening Config reads the plugin's own stored per-host settings.
-import { ago, clock, compact, full, h, localDate, money, s } from './dom.js';
+import { ago, clock, compact, full, h, localDate, money, progress, s, span } from './dom.js';
 import {
   DEFAULT_RANGES, folderName, groupDays, inRange, mergeReports, modelsByUse, OTHER, sessionsInRange, sortSessions,
   stackBy, sumRows, topModel, TOP,
@@ -16,6 +16,8 @@ const VIEWS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'],
 const NAMES = [['merged', 'Merged'], ['raw', 'Raw']];
 const CHART_MAX = 31;
 const PAGE = 100;
+// A busy worker may miss a question: only this many missed in a row end a load on the page.
+const MISSES = 5;
 const SERIES = 6;
 const METRICS = [['cost', 'Cost'], ['tokens', 'Tokens']];
 const GROUPS = [['machine', 'Machine'], ['harness', 'Harness'], ['model', 'Model']];
@@ -51,6 +53,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     running: false,
     cancelling: false,
     timeoutMs: null,
+    loadLimitMs: null,
     offline: false,
     metric: 'cost',
     by: 'machine',
@@ -170,14 +173,33 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     }
   }
 
+  // The page stops waiting for what runs: no row may go on saying that it loads.
+  function giveUp(why) {
+    const end = (host) => (host.state === 'running' || host.state === 'waiting'
+      ? { ...host, state: 'error', message: `${host.name}: its result did not arrive` } : host);
+    state.running = false;
+    state.cancelling = false;
+    state.failed = true;
+    state.warning = why;
+    for (const map of [state.hosts, state.checkLive]) for (const [key, host] of map) map.set(key, end(host));
+    if (state.batch) state.batch = { ...state.batch, running: false, hosts: state.batch.hosts.map(end) };
+  }
+
+  let missed = 0;
   async function poll() {
     timer = null;
     try {
-      await absorb(await ask('status', {}));
+      const status = await ask('status', {});
+      missed = 0;
+      if (status && !status.job) {
+        giveUp(`the plugin was restarted and this ${state.kind === 'load' ? 'load' : 'job'} ended with it; press Refresh to load again`);
+      } else await absorb(status);
     } catch {
-      state.running = false;
-      state.failed = true;
-      state.warning = 'the plugin worker did not answer';
+      missed += 1;
+      if (missed >= MISSES) {
+        missed = 0;
+        giveUp('the plugin worker did not answer');
+      }
     }
     render();
     if (state.running) timer = setTimeout(poll, 1_000);
@@ -342,6 +364,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (settings.hosts === null || (Array.isArray(settings.hosts) && settings.hosts.every((key) => typeof key === 'string'))) state.filter = settings.hosts;
     if (settings.latest) state.latest = settings.latest;
     if (settings.consent) state.consent = settings.consent;
+    if (settings.loadLimitMs) state.loadLimitMs = settings.loadLimitMs;
   }
 
   // Saves a view setting; the page already shows it. The stored value is only for next time.
@@ -563,9 +586,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   // A host still loading shows how long it has run and its limit, so a slow one is plain to see.
   function loadingText(host) {
     if (host.state === 'waiting' || !host.startedAt) return 'waiting…';
-    const seconds = Math.max(0, Math.round((now() - host.startedAt) / 1000));
-    const limit = state.timeoutMs ? ` of ${Math.round(state.timeoutMs / 1000)} s` : '';
-    return `${state.cancelling ? 'cancelling' : 'loading'}… ${seconds} s${limit}`;
+    return `${state.cancelling ? 'cancelling' : 'loading'}… ${progress(now() - host.startedAt, state.timeoutMs)}`;
   }
 
   const tick = (props) => h('input', { type: 'checkbox', ...props });
@@ -652,10 +673,9 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   function resultText(host, batch) {
     if (host.state === 'waiting') return 'waiting…';
     if (host.state === 'running') {
-      const seconds = Math.max(0, Math.round((now() - host.startedAt) / 1000));
-      if (host.note) return `loading usage… ${seconds} s`;
-      const limit = batch.timeoutMs ? ` of ${Math.round(batch.timeoutMs / 1000)} s` : '';
-      return `${state.cancelling ? 'cancelling' : batch.kind === 'install' ? 'installing' : 'updating'}… ${seconds} s${limit}`;
+      const ran = now() - host.startedAt;
+      if (host.note) return `loading usage… ${span(ran)}`;
+      return `${state.cancelling ? 'cancelling' : batch.kind === 'install' ? 'installing' : 'updating'}… ${progress(ran, batch.timeoutMs)}`;
     }
     if (host.state === 'ok') return host.note || host.message || 'done';
     if (host.code === 'cancelled') return 'cancelled';
@@ -703,11 +723,10 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   // Reload all history asks first: it reads everything again, which can take minutes.
   function reloadDialog() {
     if (!state.reload) return null;
-    const limit = state.timeoutMs ? Math.round(state.timeoutMs / 1000) : 180;
     return h('div', { class: 'scrim' },
       h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Reload all history?' },
         h('h2', { class: 'dtitle', text: 'Reload all history?' }),
-        h('p', { class: 'muted', text: `Calls ccusage for the whole history on every host and rebuilds this machine\u2019s cache of each. That can be slow on a long history: each host has its own limit of ${limit} s, and a host that does not answer in time keeps the cache it had.` }),
+        h('p', { class: 'muted', text: `Calls ccusage for the whole history on every host and rebuilds this machine\u2019s cache of each. That can be slow on a long history: each host has its own limit${state.loadLimitMs ? ` of ${span(state.loadLimitMs)}` : ''}, and a host that is not done by then keeps the cache it had.` }),
         h('ul', { class: 'plain' },
           h('li', { text: 'Use it after importing or syncing another history. A normal Refresh reads only the newest days, so an older day that was added later is not seen until you do.' }),
           h('li', { text: 'Use it after a ccusage price update. Cost is ccusage\u2019s own number for each day as it was loaded; a cached day keeps that number until it is reloaded.' }),
@@ -982,7 +1001,7 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
     if (state.running) {
       return h('section', { class: 'card empty-state' },
         h('p', { text: 'Running ccusage…' }),
-        h('p', { class: 'muted', text: 'The first load of a long history can take a few minutes; a Refresh after that asks only for the newest days. Each host appears as soon as it answers.' }));
+        h('p', { class: 'muted', text: 'The first load of a very long history can take many minutes; a Refresh after that asks only for the newest days. Each host appears as soon as it answers. You can close this panel and open it again: the load goes on.' }));
     }
     if (state.reports.size && state.filter !== null) {
       return h('section', { class: 'card empty-state' },
@@ -1091,6 +1110,12 @@ export function createApp({ ask, root = document.getElementById('app'), now = ()
   ask('settings.get', {}).then((settings) => {
     takeSettings(settings);
     render();
+    // A load that was started before this panel opened: show it, and offer no second one.
+    if (settings?.running && !state.running) {
+      state.running = true;
+      render();
+      poll();
+    }
   }, () => {});
   return { render, refresh, state };
 }

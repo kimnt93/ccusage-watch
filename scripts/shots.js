@@ -66,11 +66,11 @@ function standIn(data, shot) {
       : compare(host.version, latest.version) < 0 ? 'outdated' : 'current';
     const outdated = latest && status === 'outdated' ? data.outdatedNote : data.reports[host.key]?.placeholder ? data.outdatedNote : '';
     const failed = shot.cache === 'failed' && host.key === 'environment:demo-pc-3';
-    const merged = { ...host, status, outdated, parts: data.reports[host.key] ? 1 : 0, ...(failed ? { state: 'error', code: 'timeout', message: 'pc-3 did not answer in time (180 s)' } : {}), ...extra[host.key] };
+    const merged = { ...host, status, outdated, parts: data.reports[host.key] ? 1 : 0, ...(failed ? { state: 'error', code: 'timeout', message: 'ccusage was still running on pc-3 after 30 min, the longest a load may take, so it was stopped' } : {}), ...extra[host.key] };
     return { ...merged, cache: cacheOf(merged) };
   });
   let job = { job: 1, kind: 'load', running: false };
-  const view = (kind, hosts, running) => ({ job: job.job, kind, running, timeoutMs: kind === 'check' ? 60000 : kind === 'load' ? 180000 : 600000,
+  const view = (kind, hosts, running) => ({ job: job.job, kind, running, timeoutMs: kind === 'check' ? 60000 : kind === 'load' ? 1800000 : 600000,
     startedAt: Date.now() - 6000, finishedAt: running ? null : Date.now() - 1000, latest, known, warning: '', hosts });
   const batch = () => {
     const at = Date.now();
@@ -92,7 +92,7 @@ function standIn(data, shot) {
   const calls = (window.calls = []);
   window.orca = { plugin: { request: async (name, input) => {
     calls.push([name, input]);
-    if (name === 'settings.get') return { ...settings, latest, consent };
+    if (name === 'settings.get') return { ...settings, latest, consent, running: false, loadLimitMs: 1800000 };
     if (name === 'settings.set') {
       const { legend, ranges, ...rest } = input;
       Object.assign(settings, rest, { legend: { ...settings.legend, ...legend }, ranges: { ...settings.ranges, ...ranges } });

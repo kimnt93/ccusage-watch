@@ -35,14 +35,15 @@ async function previewServer(t) {
 }
 
 // Runs steps in the page, then the probe (a function body run in the page that marks results into
-// document.body.dataset), and returns what was marked.
-async function drive(t, shot, probe, wait = 2500) {
+// document.body.dataset), and returns what was marked. `before` runs ahead of the page's own code.
+async function drive(t, shot, probe, wait = 2500, before = '') {
   const chrome = findChrome();
   if (!chrome) return null;
   const data = demoState();
   const dir = scratch(t);
   const file = join(dir, 'page.html');
   const tail = `<script>
+${before}
 const mark = (k, v) => { document.body.dataset[k] = String(v); };
 const all = (s) => [...document.querySelectorAll(s)];
 const q = (s) => document.querySelector(s);
@@ -556,7 +557,7 @@ test('the cache on the page: first load, an automatic rebuild and a host that fa
     mark('dot', row.querySelector('.dot').className);
     mark('rowState', row.dataset.state);
   `);
-  assert.match(failed('row'), /did not answer in time \(180 s\).*Showing the cache from 2026-12-10 14:30; it was not changed/);
+  assert.match(failed('row'), /still running on pc-3 after 30 min, the longest a load may take, so it was stopped.*Showing the cache from 2026-12-10 14:30; it was not changed/);
   assert.equal(failed('data'), 'true', 'the failed host still has its old numbers on the page');
   assert.match(failed('dot'), /dot s\d/, 'and its colour');
   assert.equal(failed('rowState'), 'error', 'but its row still says it failed');
@@ -577,7 +578,7 @@ test('the cache on the page: Refresh and its menu are off while loading, and the
   assert.equal(loading('refresh'), 'true');
   assert.equal(loading('caret'), 'true');
   assert.equal(loading('cancel'), 'true');
-  assert.match(loading('rows'), /pc-2.*loading… \d+ s of 180 s/);
+  assert.match(loading('rows'), /pc-2.*loading… \d+ s of 30 min/);
   const config = await drive(t, { checked: true, cache: 'incremental', steps: [...REFRESH, { btn: 'Config', wait: 300 }] }, `
     const card = q('.cachearea');
     mark('rows', all('.cachearea .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|'));
@@ -611,4 +612,87 @@ test('the Sessions view marks a session whose figures are only a lower bound, an
   assert.match(get('first'), /^≥ /);
   assert.match(get('title'), /^At least: this session ran across/);
   assert.match(get('note'), /≥ marks 2 sessions that began before the days the last Refresh read.*lower bound until you press Reload all history/);
+});
+
+// Stands between the page and the demo bridge: `answer(name)` may give another answer for a call.
+const bridge = (answer) => `
+  const demo = window.orca.plugin.request;
+  const asked = {};
+  window.orca.plugin.request = async (name, input) => {
+    asked[name] = (asked[name] ?? 0) + 1;
+    const own = await (${answer})(name, asked[name], () => demo(name, input));
+    return own === undefined ? demo(name, input) : own;
+  };`;
+const ROWS = "all('.servers .host').map((li) => li.textContent.replace(/\\s+/g, ' ')).join('|')";
+
+test('a panel opened while a load runs shows that load, with its time and limit, and starts no second one', async (t) => {
+  if (skipNoChrome(t)) return;
+  const get = await drive(t, { checked: true, cache: 'loading' }, `
+    mark('rows', ${ROWS});
+    mark('refresh', button('Refreshing')?.disabled);
+    mark('cancel', Boolean(button('Cancel')));
+    mark('started', calls('refresh').length);
+  `, 2500, bridge(`async (name, n, demo) => {
+    if (name === 'settings.get') return { ...await demo(), running: true };
+    if (name !== 'status') return undefined;
+    const status = await demo();
+    const hosts = status.hosts.map((host) => host.state === 'running' ? { ...host, startedAt: Date.now() - 750000 } : host);
+    return { ...status, timeoutMs: 1800000, hosts };
+  }`));
+  assert.match(get('rows'), /pc-2.*loading… 12 min 30 s of 30 min/);
+  assert.equal(get('refresh'), 'true');
+  assert.equal(get('cancel'), 'true');
+  assert.equal(get('started'), '0');
+});
+
+test('a few unanswered questions during a long load do not end it on the page; a worker that stays silent does', async (t) => {
+  if (skipNoChrome(t)) return;
+  const probe = `
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    mark('during', Boolean(button('Refreshing')) && !q('#app').textContent.includes('worker did not answer'));
+    await wait(4000);
+    mark('after', Boolean(button('Refreshing')));
+    mark('rows', ${ROWS});
+    mark('text', q('.servers')?.textContent);
+  `;
+  const some = await drive(t, { checked: true, cache: 'loading', steps: REFRESH }, probe, 2500,
+    bridge("async (name, n) => { if (name === 'status' && n <= 3) throw new Error('no answer'); }"));
+  assert.equal(some('during'), 'true');
+  assert.equal(some('after'), 'true');
+  assert.match(some('rows'), /pc-3.*loading…/);
+  const none = await drive(t, { checked: true, cache: 'loading', steps: REFRESH }, probe, 2500,
+    bridge("async (name) => { if (name === 'status') throw new Error('no answer'); }"));
+  assert.equal(none('after'), 'false');
+  assert.match(none('text'), /the plugin worker did not answer/);
+});
+
+test('a load that is gone because the plugin was restarted is not shown as loading for ever', async (t) => {
+  if (skipNoChrome(t)) return;
+  const get = await drive(t, { checked: true, cache: 'loading', steps: REFRESH }, `
+    mark('text', q('.servers')?.textContent);
+    mark('refresh', button('Refreshing') ? 'loading' : 'free');
+    mark('cancel', Boolean(button('Cancel')));
+    mark('rows', ${ROWS});
+  `, 2500, bridge("async (name) => (name === 'status' ? { job: null, running: false } : undefined)"));
+  assert.match(get('text'), /the plugin was restarted and this load ended with it; press Refresh to load again/);
+  assert.equal(get('refresh'), 'free');
+  assert.equal(get('cancel'), 'false');
+  assert.doesNotMatch(get('rows'), /loading…/);
+});
+
+test('Reload all history names the limit of a load, also after a Check for updates with a shorter one', async (t) => {
+  if (skipNoChrome(t)) return;
+  const get = await drive(t, { checked: true, cache: 'incremental', steps: REFRESH }, `
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    button('Updates').click();
+    await wait(80);
+    button('Check for updates').click();
+    await wait(1800);
+    q('.split .caret').click();
+    await wait(80);
+    all('.menu-item')[0].click();
+    await wait(80);
+    mark('dialog', q('.dialog')?.textContent);
+  `);
+  assert.match(get('dialog'), /its own limit of 30 min/);
 });

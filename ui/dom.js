@@ -52,3 +52,17 @@ export function localDate(at = Date.now()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+// A limit in seconds up to 10 minutes ("180 s"), above that in minutes ("30 min", "12 min 30 s").
+export function span(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds <= 600) return `${seconds} s`;
+  const rest = seconds % 60;
+  return `${Math.floor(seconds / 60)} min${rest ? ` ${rest} s` : ''}`;
+}
+
+// How long something has run, in the unit of its limit: "12 s of 180 s", "12 min 30 s of 30 min".
+export function progress(ms, limitMs) {
+  if (!limitMs) return span(ms);
+  return `${limitMs > 600_000 ? span(ms) : `${Math.max(0, Math.round(ms / 1000))} s`} of ${span(limitMs)}`;
+}
