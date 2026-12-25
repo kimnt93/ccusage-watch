@@ -17,7 +17,7 @@ import { commandPreview, installText } from '../lib/scripts.js';
 import { validate } from '../lib/config.js';
 import { BASE_VERSION, FIXED, HARNESSES, NOT_APPLICABLE, OPTIONS, SCHEMA_VERSION } from '../lib/options.js';
 import {
-  PRISTINE, ENVS, findChrome, fleet, hostOf, npmCalls, scratch, server, terminals, worker,
+  PRISTINE, ENVS, findChrome, fleet, hostOf, npmCalls, scratch, server, shown, terminals, worker,
 } from './helpers.js';
 
 
@@ -85,7 +85,7 @@ test('a hung local ccusage is killed at the timeout', async (t) => {
   const { handlers, done } = await worker(t, { FAKE_CCUSAGE: 'hang', CCUSAGE_WATCH_TIMEOUT_MS: '600' });
   handlers.refresh({ host: 'local:local' });
   const status = await done();
-  assert.match(hostOf(status, 'local:local').message, /^this machine did not answer in time \([01] s\)$/);
+  assert.match(hostOf(status, 'local:local').message, /^ccusage was still running on this machine after [01] s, the longest a load may take, so it was stopped$/);
 });
 
 test('a host with no ccusage, or with no project, says so plainly', async (t) => {
@@ -170,7 +170,7 @@ test('Update runs only with a confirmation token from the preview, once', async 
   assert.equal(handlers.run({ token: preview.token }).kind, 'update');
   const status = await done();
   assert.equal(hostOf(status, 'environment:env-farm').state, 'ok');
-  assert.equal(hostOf(status, 'environment:env-farm').message, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
+  assert.equal(hostOf(status, 'environment:env-farm').message, `ccusage 20.1.3 installed on farm: npm prefix ${shown(prefix)} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
   assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.1.3']]);
   assert.equal(terminals(calls(), 'create').length, before + 1);
   assert.equal(terminals(calls(), 'close').length, terminals(calls(), 'create').length, 'every terminal closed');
@@ -181,7 +181,7 @@ test('Update runs only with a confirmation token from the preview, once', async 
 test('Update says plainly when npm fails', async (t) => {
   const failing = await refreshed(t, { FAKE_NPM: 'fail' });
   failing.handlers.run({ token: (await failing.handlers.preview({ kind: 'update', host: 'environment:env-farm' })).token });
-  assert.equal(hostOf(await failing.done(), 'environment:env-farm').message, `npm install failed on farm (npm prefix ${failing.prefix} is writable, used npm install -g): code E404 \u00b7 404 Not Found - demo`);
+  assert.equal(hostOf(await failing.done(), 'environment:env-farm').message, `npm install failed on farm (npm prefix ${shown(failing.prefix)} is writable, used npm install -g): code E404 \u00b7 404 Not Found - demo`);
 });
 
 test('Update says plainly when npm is missing', async (t) => {
@@ -237,7 +237,7 @@ test('Install runs the confirmed npm install once, shows the version and loads t
   assert.equal(status.hosts.length, 1);
   const farm = hostOf(status, 'environment:env-farm');
   assert.equal(farm.state, 'ok');
-  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
+  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${shown(prefix)} is writable, installed with npm install -g; ccusage --version says: ccusage 20.1.3`);
   assert.equal(take(status, 'environment:env-farm').sessionCount, ccusageOutput().session.length);
   assert.deepEqual(npmCalls(calls()).map((c) => c.argv), [['prefix', '-g'], ['install', '-g', 'ccusage@20.1.3']]);
   assert.equal(calls().filter((c) => c.tool === 'ccusage' && c.argv[0] === 'daily').length, loadsBefore + 1, 'loaded once');
@@ -252,7 +252,7 @@ test('a failed Install says so and loads nothing', async (t) => {
   handlers.run({ token: (await handlers.preview({ kind: 'install', host: 'environment:env-farm' })).token });
   const farm = hostOf(await done(), 'environment:env-farm');
   assert.equal(farm.state, 'error');
-  assert.equal(farm.message, `npm install failed on farm (npm prefix ${prefix} is writable, used npm install -g): code E404 \u00b7 404 Not Found - demo`);
+  assert.equal(farm.message, `npm install failed on farm (npm prefix ${shown(prefix)} is writable, used npm install -g): code E404 \u00b7 404 Not Found - demo`);
   assert.equal(farm.note, '');
   assert.equal(calls().filter((c) => c.tool === 'ccusage').length, loadsBefore);
 });
@@ -300,7 +300,7 @@ test('Install into ~/.local when npm prefix is not writable: the rule, the comma
   const farm = await installOn(w);
   assert.equal(farm.state, 'ok');
   assert.equal(farm.fix, 'local');
-  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${prefix} is not writable, installed to ~/.local instead; ccusage --version says: ccusage 20.1.3`);
+  assert.equal(farm.note, `ccusage 20.1.3 installed on farm: npm prefix ${shown(prefix)} is not writable, installed to ~/.local instead; ccusage --version says: ccusage 20.1.3`);
   assert.deepEqual(npmCalls(w.calls()).map((c) => c.argv), [
     ['prefix', '-g'], ['install', '-g', '--prefix', `${w.home}/.local`, 'ccusage@20.1.3'],
   ]);
@@ -367,7 +367,7 @@ test('an EACCES that npm prints is shown as it is, with the fix that was tried',
   w.handlers.refresh({ host: 'environment:env-farm' });
   await w.done();
   const farm = await installOn(w);
-  assert.equal(farm.message, `npm install failed on farm (npm prefix ${prefix} is not writable, so it tried ~/.local): code E404 · 404 Not Found - demo`);
+  assert.equal(farm.message, `npm install failed on farm (npm prefix ${shown(prefix)} is not writable, so it tried ~/.local): code E404 · 404 Not Found - demo`);
 });
 
 test('without the fix a read-only prefix really fails with EACCES, which the message would show', async (t) => {
@@ -551,6 +551,8 @@ test('Config is checked before it is stored, and a skipped agent is left out of 
   assert.deepEqual(calls().filter((c) => c.tool === 'ccusage').map((c) => c.skipped), [true]);
 });
 
+// What settings.get adds for a panel that opens: no job runs, and the limit of a load.
+const IDLE = { running: false, loadLimitMs: 1_800_000 };
 const DEFAULTS = {
   offline: false, keepLatest: true, metric: 'cost', by: 'machine', modelNames: 'merged', hosts: null,
   legend: { machine: null, harness: null, model: null },
@@ -559,7 +561,7 @@ const DEFAULTS = {
 
 test('Offline adds --offline to the next load on every host; off (the default) leaves it out', async (t) => {
   const { handlers, calls, done, stored } = await worker(t);
-  assert.deepEqual(await handlers['settings.get'](), { ...DEFAULTS, latest: null, consent: { decided: [], allowed: [] } }, 'the defaults');
+  assert.deepEqual(await handlers['settings.get'](), { ...DEFAULTS, latest: null, consent: { decided: [], allowed: [] }, ...IDLE }, 'the defaults');
   assert.deepEqual(await handlers['settings.set']({ offline: true }), { ok: true, settings: { ...DEFAULTS, offline: true } });
   assert.deepEqual(stored.get('settings'), { ...DEFAULTS, offline: true });
   handlers.refresh({ host: 'all' });
@@ -590,12 +592,12 @@ test('settings take only known values, Offline cannot change while a job runs, a
   assert.equal(stored.get('settings').offline, false);
   stored.set('settings', { offline: 'yes', metric: 'bytes', by: 'harness' });
   assert.deepEqual((await handlers['settings.get']()).by, 'harness', 'anything unexpected is the default');
-  assert.deepEqual({ ...await handlers['settings.get'](), latest: 0, consent: 0 }, { ...DEFAULTS, by: 'harness', latest: 0, consent: 0 });
+  assert.deepEqual({ ...await handlers['settings.get'](), latest: 0, consent: 0 }, { ...DEFAULTS, by: 'harness', latest: 0, consent: 0, ...IDLE });
 
   const { createService } = await import('../lib/service.js');
   const broken = createService({ storage: { get: async () => { throw new Error('storage down'); }, set: async () => {} } });
   t.after(() => broken.close());
-  assert.deepEqual({ ...await broken.settingsGet(), latest: 0, consent: 0 }, { ...DEFAULTS, latest: 0, consent: 0 });
+  assert.deepEqual({ ...await broken.settingsGet(), latest: 0, consent: 0 }, { ...DEFAULTS, latest: 0, consent: 0, ...IDLE });
   await assert.rejects(() => broken.settingsSet({ colour: 'red' }), /unknown setting/);
 });
 

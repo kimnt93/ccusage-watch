@@ -5,9 +5,14 @@
 // --until (test/replay.js). FAKE_TWEAK damages the answer to a --since call: outofrange (a day before the
 // start), malformed (a day that is not a date), badtotals, negative, twice (a day listed twice), future.
 // FAKE_CCUSAGE=fail exits with an error.
-// FAKE_LOG records each call and the skip variables it saw.
+// FAKE_CCUSAGE_MS: a computer with a very large history, where a load answers only after this long.
+// FAKE_CHILD=1: it works through a child process of its own, as the npm package does.
+// FAKE_LOG records each call, the skip variables it saw, its process ids and its nice value.
+import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
+import { getPriority } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { ccusageOutput } from './fixtures.js';
 import { render } from './replay.js';
 
@@ -17,11 +22,15 @@ if (process.argv[2] === '--version') {
   process.exit(0);
 }
 const skipped = process.env.ANTIGRAVITY_DATA_DIR === '/nonexistent/ccusage-watch-skip';
+const child = process.env.FAKE_CHILD === '1' ? spawn('sleep', ['60'], { stdio: 'ignore' }) : null;
 if (process.env.FAKE_LOG) {
   appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({
     tool: 'ccusage', argv: process.argv.slice(2), skipped, mode: process.env.CCUSAGE_MODE ?? null,
+    pid: process.pid, child: child?.pid ?? null, nice: getPriority(),
   })}\n`);
 }
+if (Number(process.env.FAKE_CCUSAGE_MS) > 0) await sleep(Number(process.env.FAKE_CCUSAGE_MS));
+child?.kill();
 const flag = (name) => {
   const at = process.argv.indexOf(name);
   return at < 0 ? '' : process.argv[at + 1];

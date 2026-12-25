@@ -6,8 +6,11 @@
 // FAKE_BY_ENV_FILE: a JSON file, per server id, of FAKE_* variables that replace the global ones for that
 // server only (its own mode, npm, PATH, home and npm prefix), so servers can differ.
 // The file is read at each call, so a test can change a server between steps.
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+// FAKE_ASYNC=1: `terminal create` returns at once and the script goes on in the background, in a process
+// group of its own, as in a real terminal; `terminal close` hangs that group up (SIGHUP), as a closed
+// terminal does. FAKE_READ_FAILS=<n>: the first n reads fail. FAKE_CLOSE_FAILS=<n>: the first n closes do.
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const log = process.env.FAKE_LOG;
@@ -29,26 +32,46 @@ function wrap(line, width = 80) {
   return out.length ? out : [''];
 }
 
+// What the script in a terminal sees of the test's settings.
+const hostEnv = () => ({
+  PATH: setting('FAKE_HOST_PATH'), HOME: setting('FAKE_HOME'), FAKE_LOG: log ?? '', FAKE_NPM: setting('FAKE_NPM'),
+  FAKE_NPM_BIN: setting('FAKE_NPM_BIN'), FAKE_NPM_PREFIX: setting('FAKE_NPM_PREFIX'), FAKE_CCUSAGE: setting('FAKE_CCUSAGE'),
+  FAKE_CCUSAGE_VERSION: setting('FAKE_CCUSAGE_VERSION'), FAKE_PLACEHOLDER: setting('FAKE_PLACEHOLDER'),
+  FAKE_WORLD: setting('FAKE_WORLD'), FAKE_TWEAK: setting('FAKE_TWEAK'),
+  FAKE_CCUSAGE_MS: setting('FAKE_CCUSAGE_MS'), FAKE_CHILD: setting('FAKE_CHILD'),
+});
+
 function run(command) {
   const match = command.match(/^echo ([A-Za-z0-9+/=]+) \| base64 --decode \| bash$/);
   if (!match) return ['bash: unexpected command'];
   if (remote === 'hang') return [];
   const script = Buffer.from(match[1], 'base64').toString('utf8');
+  if (setting('FAKE_ASYNC') === '1') {
+    const out = `${stateOf(target)}.out`;
+    writeFileSync(out, '');
+    const child = spawn('/bin/bash', ['-c', script], { env: hostEnv(), detached: true, stdio: ['ignore', openSync(out, 'w'), 'ignore'] });
+    writeFileSync(`${stateOf(target)}.pid`, String(child.pid));
+    child.unref();
+    return [];
+  }
   let output;
   try {
-    output = execFileSync('/bin/bash', ['-c', script], {
-      env: {
-        PATH: setting('FAKE_HOST_PATH'), HOME: setting('FAKE_HOME'), FAKE_LOG: log ?? '', FAKE_NPM: setting('FAKE_NPM'),
-        FAKE_NPM_BIN: setting('FAKE_NPM_BIN'), FAKE_NPM_PREFIX: setting('FAKE_NPM_PREFIX'), FAKE_CCUSAGE: setting('FAKE_CCUSAGE'),
-        FAKE_CCUSAGE_VERSION: setting('FAKE_CCUSAGE_VERSION'), FAKE_PLACEHOLDER: setting('FAKE_PLACEHOLDER'),
-        FAKE_WORLD: setting('FAKE_WORLD'), FAKE_TWEAK: setting('FAKE_TWEAK'),
-      },
-      encoding: 'utf8',
-    });
+    output = execFileSync('/bin/bash', ['-c', script], { env: hostEnv(), encoding: 'utf8' });
   } catch (error) {
     output = `${error.stdout ?? ''}`;
   }
   return output.split('\n');
+}
+
+// Whether this call is one of the first `limit` of its kind, which the test wants to fail.
+function failing(kind, limit) {
+  if (!(Number(limit) > 0)) return false;
+  const file = `${process.env.FAKE_STATE}.${kind}-fails`;
+  const done = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
+  if (done >= Number(limit)) return false;
+  writeFileSync(file, String(done + 1));
+  process.stdout.write(JSON.stringify({ id: '1', ok: false, error: { code: 'runtime_unavailable', message: 'connection lost' } }));
+  return true;
 }
 
 switch (words) {
@@ -92,8 +115,11 @@ switch (words) {
     break;
   }
   case 'terminal read': {
+    if (failing('read', setting('FAKE_READ_FAILS'))) break;
     const file = stateOf(value('--terminal').slice('term_'.length));
     const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+    // Only whole lines of a script that is still running.
+    if (existsSync(`${file}.out`)) all.push(...readFileSync(`${file}.out`, 'utf8').split('\n').slice(0, -1).flatMap((line) => wrap(line)));
     const from = Number(value('--cursor'));
     const limit = Number(value('--limit'));
     const tail = all.slice(from, from + limit);
@@ -104,9 +130,19 @@ switch (words) {
     } });
     break;
   }
-  case 'terminal close':
+  case 'terminal close': {
+    if (failing('close', setting('FAKE_CLOSE_FAILS'))) break;
+    const pid = `${stateOf(value('--terminal').slice('term_'.length))}.pid`;
+    if (existsSync(pid)) {
+      try {
+        process.kill(-Number(readFileSync(pid, 'utf8')), 'SIGHUP');
+      } catch {
+        // The script has already ended.
+      }
+    }
     reply({ close: { handle: value('--terminal'), ptyKilled: true } });
     break;
+  }
   case 'terminal list':
     reply({ terminals: [] });
     break;
