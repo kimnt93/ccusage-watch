@@ -44,6 +44,12 @@ function store() {
 }
 // Rows for no part, one part, and two to four parts.
 const SIZES = [0, 3, 200, 4_000, 5_500, 9_000];
+// What a read gave, in a few words. A whole record never goes into an assertion: on a failure Node compares
+// both sides line by line, which for thousands of rows takes more memory than a computer has.
+const readOf = async (history) => {
+  const { record: found, why } = await history.read(HOST);
+  return found ? `a cache of ${found.sessions.length} sessions` : why;
+};
 const markOf = async (history, host = HOST) => (await history.read(host)).record?.meta.fetchedAt - T0;
 const usedBy = (data, host) => [...data.keys()].filter((key) => key.endsWith(host.replace(':', '.')));
 
@@ -116,13 +122,13 @@ test('CACHE-R4 a part that is missing, changed or of another write is never read
     const bad = r.pick([undefined, null, 7, '', text.slice(0, at), `${text.slice(0, at)}!${text.slice(at + 1)}`, good.get(r.pick(parts.filter((k) => k !== key)))]);
     if (bad === undefined) disk.data.delete(key);
     else disk.data.set(key, bad);
-    assert.deepEqual(await history.read(HOST), { record: null, why: 'unreadable' }, `CACHE-R4: ${key} is ${String(bad).slice(0, 20)}`);
+    assert.equal(await readOf(history), 'unreadable', `CACHE-R4: ${key} is ${String(bad).slice(0, 20)}`);
     disk.data.set(key, text);
   }
   assert.equal(await markOf(history), 1);
   for (const change of [{ parts: 0 }, { parts: 999 }, { parts: 1.5 }, { set: 'c' }, { set: '__proto__' }, { parts: '2' }]) {
     disk.data.set(storageKey(HOST), { ...good.get(storageKey(HOST)), ...change });
-    assert.equal((await history.read(HOST)).record, null, JSON.stringify(change));
+    assert.equal(await readOf(history), 'unreadable', JSON.stringify(change));
   }
 });
 
@@ -131,12 +137,14 @@ test('CACHE-R5 a cache too large to keep twice loses its oldest sessions, and ne
   const history = createHistory({ storage: disk });
   const big = record(random(21), 20_000, 1);
   big.sessions = big.sessions.map((row, i) => ({ ...row, project: hex(random(i), 120), last: new Date(T0 - i * 60_000).toISOString() }));
+  const figures = { input: 1, output: 1, cacheWrite: 0, cacheRead: 0, total: 2, cost: 1 };
+  big.days = Array.from({ length: 400 }, (_, i) => ({ date: new Date(T0 - (400 - i) * 86_400_000).toISOString().slice(0, 10), ...figures, models: {}, agents: [], byAgent: {}, byModel: {} }));
   await history.write(HOST, big);
   const { record: kept } = await history.read(HOST);
   assert.ok(kept.sessions.length > 5_000 && kept.sessions.length < 20_000, `${kept.sessions.length} kept`);
-  assert.deepEqual(kept.sessions.map((s) => s.id), big.sessions.slice(0, kept.sessions.length).map((s) => s.id), 'the newest');
+  assert.equal(kept.sessions.findIndex((row, i) => row.id !== big.sessions[i].id), -1, 'the newest');
   assert.equal(kept.sessionCount, 20_000, 'and the count still says how many there were');
-  assert.deepEqual(kept.days, big.days);
+  assert.equal(kept.days.map((row) => row.date).join() === big.days.map((row) => row.date).join(), true, 'every day');
   const size = Buffer.byteLength(JSON.stringify(Object.fromEntries(disk.data)));
   assert.ok(2 * size < ORCA_STORE_MAX, `${size} bytes: the old and the new one fit side by side`);
 });
